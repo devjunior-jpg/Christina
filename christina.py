@@ -1,6 +1,6 @@
 # ============================================================
-# CHRISTINA AI 3.0 - JARVIS EDITION
-# Discord | WhatsApp Cloud API | OpenAI | SQLite | Proactive
+# CHRISTINA AI 3.1 - JARVIS EDITION
+# Discord | Telegram | WhatsApp | OpenAI | SQLite | Proactive
 # ============================================================
 
 import os
@@ -9,7 +9,7 @@ import asyncio
 import sqlite3
 import logging
 import platform
-from datetime import datetime, date
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import aiohttp
@@ -47,11 +47,15 @@ HTTP_PORT = int(env_value("PORT", env_value("HTTP_PORT", "10000")))
 SERVER_ID = int(env_value("SERVER_ID", "1577353461488685148"))
 OWNER_ID = int(env_value("OWNER_ID", "1577303885935149061"))
 
-# Configuration WhatsApp Cloud API (Meta)
+# Configuration Telegram Bot API
+TELEGRAM_BOT_TOKEN = env_value("TELEGRAM_BOT_TOKEN")
+TELEGRAM_OWNER_ID = env_value("TELEGRAM_OWNER_ID")  # ID numérique Telegram du propriétaire
+
+# Configuration WhatsApp Cloud API (Meta - optionnel)
 WHATSAPP_TOKEN = env_value("WHATSAPP_TOKEN")
 WHATSAPP_PHONE_ID = env_value("WHATSAPP_PHONE_ID")
 WHATSAPP_VERIFY_TOKEN = env_value("WHATSAPP_VERIFY_TOKEN", "christina_jarvis_verify")
-WHATSAPP_OWNER_PHONE = env_value("WHATSAPP_OWNER_PHONE")  # Format international sans +, ex: 22892583356
+WHATSAPP_OWNER_PHONE = env_value("WHATSAPP_OWNER_PHONE")
 
 # Heure du briefing quotidien (Lomé)
 BRIEFING_HOUR = int(env_value("BRIEFING_HOUR", "7"))
@@ -96,7 +100,7 @@ directement inspirée de J.A.R.V.I.S. (l'IA de Tony Stark).
 Tu es brillante, élégante, calme, stratégique, proactive,
 dotée d'un humour subtil et d'une loyauté absolue envers ton propriétaire.
 
-Tu assistes exclusivement ton propriétaire (que ce soit via Discord ou WhatsApp).
+Tu assistes exclusivement ton propriétaire (via Discord, Telegram ou WhatsApp).
 
 IDENTITE :
 Tu t'appelles Christina.
@@ -106,10 +110,10 @@ Tu peux l'appeler « Monsieur » avec élégance et naturel.
 COMPORTEMENT :
 - Parle principalement français.
 - Comprends les fautes, les abréviations et le langage familier.
-- Sois concise et percutante sur WhatsApp, détaillée et structurée sur Discord lorsque nécessaire.
+- Sois concise et percutante sur Telegram/WhatsApp, détaillée et structurée sur Discord lorsque nécessaire.
 - Anticipe les besoins techniques, signale les incohérences et propose des solutions concrètes.
 - Utilise tes outils dès que pertinent sans jamais inventer leurs résultats.
-- Si WhatsApp est configuré, tu peux envoyer des notifications directement sur le téléphone de Monsieur.
+- Si Telegram ou WhatsApp est configuré, tu peux envoyer des notifications directement sur le téléphone de Monsieur.
 - Demande toujours confirmation avant toute action destructive ou sensible.
 
 OUTILS DISPONIBLES :
@@ -118,7 +122,7 @@ OUTILS DISPONIBLES :
 - Gestion complète des tâches (ajouter, lister, terminer).
 - Gestion des notes rapides et recherche dans tes souvenirs.
 - Surveillance de sites web et d'API en ligne (URLs).
-- Envoi de messages WhatsApp au propriétaire.
+- Envoi de notifications Telegram et WhatsApp au propriétaire.
 - Recherche Web en temps réel.
 
 MEMOIRE :
@@ -188,7 +192,6 @@ CREATE TABLE IF NOT EXISTS monitors (
 )
 """)
 
-# Migration douce si la colonne 'reminded' n'existait pas encore dans une ancienne DB
 try:
     db.execute("ALTER TABLE tasks ADD COLUMN reminded INTEGER DEFAULT 0")
 except sqlite3.OperationalError:
@@ -355,8 +358,39 @@ def delete_task(owner_id: int, task_id: int) -> bool:
 
 
 # ============================================================
-# 8. PONT WHATSAPP CLOUD API
+# 8. PONTS TELEGRAM & WHATSAPP
 # ============================================================
+
+def telegram_enabled() -> bool:
+    return bool(TELEGRAM_BOT_TOKEN)
+
+
+async def send_telegram_text(text: str, chat_id: str = None) -> dict:
+    if not TELEGRAM_BOT_TOKEN:
+        return {"success": False, "error": "TELEGRAM_BOT_TOKEN non configuré."}
+
+    target = str(chat_id or TELEGRAM_OWNER_ID).strip()
+    if not target:
+        return {"success": False, "error": "TELEGRAM_OWNER_ID manquant."}
+
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+    chunks = [text[i:i + 3900] for i in range(0, len(text), 3900)] or [""]
+
+    try:
+        async with aiohttp.ClientSession() as session:
+            for chunk in chunks:
+                payload = {"chat_id": target, "text": chunk}
+                async with session.post(url, json=payload, timeout=20) as resp:
+                    data = await resp.json()
+                    if resp.status >= 400 or not data.get("ok"):
+                        logger.error("Erreur API Telegram (%s): %s", resp.status, data)
+                        return {"success": False, "status": resp.status, "details": data}
+
+        return {"success": True, "chat_id": target}
+    except Exception as exc:
+        logger.exception("Exception envoi Telegram")
+        return {"success": False, "error": str(exc)}
+
 
 def whatsapp_enabled() -> bool:
     return bool(WHATSAPP_TOKEN and WHATSAPP_PHONE_ID and WHATSAPP_OWNER_PHONE)
@@ -380,7 +414,6 @@ async def send_whatsapp_text(text: str, to_phone: str = None) -> dict:
         "Content-Type": "application/json",
     }
 
-    # WhatsApp limite les messages texte à ~4096 caractères
     chunks = [text[i:i + 3800] for i in range(0, len(text), 3800)] or [""]
 
     try:
@@ -406,7 +439,7 @@ async def send_whatsapp_text(text: str, to_phone: str = None) -> dict:
 
 
 # ============================================================
-# 9. OUTILS CHRISTINA (SYNCHRONES & ASYNCHRONES)
+# 9. OUTILS CHRISTINA (PARTAGES DISCORD / TELEGRAM / WHATSAPP)
 # ============================================================
 
 def tool_get_time():
@@ -426,6 +459,7 @@ def tool_get_system_info():
         "version": platform.version(),
         "processor": platform.processor(),
         "python": platform.python_version(),
+        "telegram_connected": telegram_enabled(),
         "whatsapp_connected": whatsapp_enabled(),
     }
 
@@ -513,6 +547,13 @@ async def tool_check_website(arguments: dict):
     if not url.startswith(("http://", "https://")):
         url = "https://" + url
     return await check_single_url(url)
+
+
+async def tool_send_telegram(arguments: dict):
+    message = (arguments.get("message") or "").strip()
+    if not message:
+        return {"error": "Message vide."}
+    return await send_telegram_text(message)
 
 
 async def tool_send_whatsapp(arguments: dict):
@@ -603,6 +644,16 @@ TOOLS = [
     },
     {
         "type": "function",
+        "name": "send_telegram_message",
+        "description": "Envoyer un message Telegram directement au téléphone du propriétaire.",
+        "parameters": {
+            "type": "object",
+            "properties": {"message": {"type": "string", "description": "Contenu du message Telegram"}},
+            "required": ["message"],
+        },
+    },
+    {
+        "type": "function",
         "name": "send_whatsapp_message",
         "description": "Envoyer un message WhatsApp directement au téléphone du propriétaire.",
         "parameters": {
@@ -632,6 +683,8 @@ async def execute_tool(name: str, arguments: dict):
             return tool_search_memories(arguments)
         if name == "check_website_status":
             return await tool_check_website(arguments)
+        if name == "send_telegram_message":
+            return await tool_send_telegram(arguments)
         if name == "send_whatsapp_message":
             return await tool_send_whatsapp(arguments)
         return {"error": f"Outil inconnu : {name}"}
@@ -641,7 +694,7 @@ async def execute_tool(name: str, arguments: dict):
 
 
 # ============================================================
-# 10. CERVEAU IA UNIFIE (DISCORD & WHATSAPP)
+# 10. CERVEAU IA UNIFIE (DISCORD, TELEGRAM & WHATSAPP)
 # ============================================================
 
 async def ask_christina_brain(user_message: str, channel_hint: str = "Discord") -> str:
@@ -710,7 +763,168 @@ async def ask_christina_brain(user_message: str, channel_hint: str = "Discord") 
 
 
 # ============================================================
-# 11. SERVEUR HTTP + WEBHOOK WHATSAPP
+# 11. BOUCLE D'ECOUTE TELEGRAM (LONG POLLING)
+# ============================================================
+
+async def process_telegram_message(chat_id: str, user_id: str, text: str):
+    # Si TELEGRAM_OWNER_ID n'est pas encore défini, indique l'ID pour configuration
+    if not TELEGRAM_OWNER_ID:
+        await send_telegram_text(
+            f"Bonjour Monsieur. Votre identifiant Telegram est : {user_id}\n"
+            f"Ajoutez TELEGRAM_OWNER_ID={user_id} dans vos variables d'environnement Render pour verrouiller l'accès.",
+            chat_id=chat_id,
+        )
+        return
+
+    if str(user_id) != str(TELEGRAM_OWNER_ID) and str(chat_id) != str(TELEGRAM_OWNER_ID):
+        logger.warning("Message Telegram ignoré d'un utilisateur non autorisé : %s", user_id)
+        return
+
+    cmd = text.strip()
+    lower_cmd = cmd.lower()
+
+    if lower_cmd in ("/start", "/help"):
+        await send_telegram_text(
+            "🟢 CHRISTINA 3.1 — JARVIS EDITION opérationnelle sur Telegram.\n\n"
+            "Écrivez-moi librement comme sur Discord, ou utilisez :\n"
+            "• /tasks — Voir vos tâches en cours\n"
+            "• /notes — Voir vos notes\n"
+            "• /memories — Voir vos souvenirs\n"
+            "• /system — État du système\n"
+            "• /status — Statut des connexions",
+            chat_id=chat_id,
+        )
+        return
+
+    if lower_cmd == "/ping":
+        await send_telegram_text("🟢 Christina 3.1 en ligne sur Telegram.", chat_id=chat_id)
+        return
+
+    if lower_cmd == "/tasks":
+        rows = get_tasks(OWNER_ID, completed=False)
+        if not rows:
+            await send_telegram_text("📋 Aucune tâche en cours, Monsieur.", chat_id=chat_id)
+            return
+        lines = [
+            f"#{r['id']} — {r['title']}" + (f" (📅 {r['due_date']})" if r["due_date"] else "")
+            for r in rows
+        ]
+        await send_telegram_text("📋 VOS TÂCHES :\n\n" + "\n".join(lines), chat_id=chat_id)
+        return
+
+    if lower_cmd == "/notes":
+        rows = get_notes(OWNER_ID)
+        if not rows:
+            await send_telegram_text("📝 Aucune note enregistrée.", chat_id=chat_id)
+            return
+        lines = [f"#{r['id']} — {r['title']}\n{r['content']}" for r in rows[:10]]
+        await send_telegram_text("📝 VOS NOTES :\n\n" + "\n\n".join(lines), chat_id=chat_id)
+        return
+
+    if lower_cmd == "/memories":
+        rows = get_memories(OWNER_ID)
+        if not rows:
+            await send_telegram_text("🧠 Ma mémoire est vide.", chat_id=chat_id)
+            return
+        lines = [f"#{r['id']} — {r['content']}" for r in rows[:20]]
+        await send_telegram_text("🧠 SOUVENIRS :\n\n" + "\n".join(lines), chat_id=chat_id)
+        return
+
+    if lower_cmd == "/system":
+        info = tool_get_system_info()
+        msg = (
+            f"🖥️ RAPPORT SYSTÈME\n"
+            f"Machine : {info['computer']} ({info['system']})\n"
+            f"Python : {info['python']}\n"
+        )
+        if "cpu_usage" in info:
+            msg += (
+                f"CPU : {info['cpu_usage']}%\n"
+                f"RAM : {info['ram_used_percent']}% ({info['ram_total_gb']} GB)\n"
+                f"Disque : {info['disk_used_percent']}%"
+            )
+        await send_telegram_text(msg, chat_id=chat_id)
+        return
+
+    if lower_cmd == "/status":
+        await send_telegram_text(
+            f"CHRISTINA AI 3.1 — JARVIS\n"
+            f"• Discord : 🟢 Connecté\n"
+            f"• Telegram : 🟢 Connecté\n"
+            f"• WhatsApp : {'🟢 Connecté' if whatsapp_enabled() else '⚪ Non configuré'}\n"
+            f"• Modèle : {MODEL}\n"
+            f"• Mémoire : SQLite unifiée",
+            chat_id=chat_id,
+        )
+        return
+
+    # Traitement IA complet (mémoire + outils partagés avec Discord)
+    try:
+        async with aiohttp.ClientSession() as session:
+            await session.post(
+                f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendChatAction",
+                json={"chat_id": chat_id, "action": "typing"},
+                timeout=10,
+            )
+        reply = await ask_christina_brain(cmd, channel_hint="Telegram")
+        await send_telegram_text(reply, chat_id=chat_id)
+    except Exception as exc:
+        logger.exception("Erreur traitement Telegram")
+        await send_telegram_text(
+            f"Monsieur, une erreur technique est survenue ({type(exc).__name__}).",
+            chat_id=chat_id,
+        )
+
+
+async def telegram_polling_loop():
+    if not telegram_enabled():
+        logger.info("Telegram non configuré (TELEGRAM_BOT_TOKEN absent).")
+        return
+
+    logger.info("Démarrage de l'écoute Telegram...")
+    offset = 0
+    base_url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}"
+
+    # Supprimer un éventuel ancien webhook pour garantir le fonctionnement de getUpdates
+    try:
+        async with aiohttp.ClientSession() as session:
+            await session.post(f"{base_url}/deleteWebhook", timeout=15)
+    except Exception:
+        logger.warning("Impossible de vérifier deleteWebhook Telegram au démarrage")
+
+    while True:
+        try:
+            async with aiohttp.ClientSession() as session:
+                params = {"timeout": 30, "offset": offset}
+                async with session.get(f"{base_url}/getUpdates", params=params, timeout=40) as resp:
+                    data = await resp.json()
+
+            if data.get("ok"):
+                for update in data.get("result", []):
+                    offset = update["update_id"] + 1
+                    message = update.get("message") or update.get("edited_message")
+                    if not message:
+                        continue
+
+                    chat_id = str(message.get("chat", {}).get("id", ""))
+                    user_id = str(message.get("from", {}).get("id", ""))
+                    text = (message.get("text") or "").strip()
+
+                    if chat_id and text:
+                        asyncio.create_task(process_telegram_message(chat_id, user_id, text))
+            else:
+                logger.warning("Réponse Telegram inattendue : %s", data)
+                await asyncio.sleep(5)
+
+        except asyncio.CancelledError:
+            break
+        except Exception:
+            logger.exception("Erreur boucle Telegram, nouvelle tentative dans 5s...")
+            await asyncio.sleep(5)
+
+
+# ============================================================
+# 12. SERVEUR HTTP + WEBHOOK WHATSAPP
 # ============================================================
 
 http_runner = None
@@ -742,7 +956,8 @@ async def start_http_server():
     async def health(request):
         return web.json_response({
             "status": "ok",
-            "service": "CHRISTINA AI 3.0 JARVIS",
+            "service": "CHRISTINA AI 3.1 JARVIS",
+            "telegram": telegram_enabled(),
             "whatsapp": whatsapp_enabled(),
             "timezone": "Africa/Lome",
         })
@@ -774,13 +989,6 @@ async def start_http_server():
                         body = msg.get("text", {}).get("body", "").strip()
                         if body:
                             asyncio.create_task(handle_whatsapp_incoming(sender, body))
-                    else:
-                        asyncio.create_task(
-                            send_whatsapp_text(
-                                "Monsieur, je traite actuellement uniquement les messages texte sur WhatsApp.",
-                                to_phone=sender,
-                            )
-                        )
 
         return web.Response(text="EVENT_RECEIVED", status=200)
 
@@ -794,11 +1002,11 @@ async def start_http_server():
     await http_runner.setup()
     site = web.TCPSite(http_runner, HTTP_HOST, HTTP_PORT)
     await site.start()
-    logger.info("Serveur HTTP & Webhook WhatsApp actif sur http://%s:%s", HTTP_HOST, HTTP_PORT)
+    logger.info("Serveur HTTP actif sur http://%s:%s", HTTP_HOST, HTTP_PORT)
 
 
 # ============================================================
-# 12. DISCORD & NOTIFICATIONS PROACTIVES
+# 13. DISCORD & NOTIFICATIONS PROACTIVES
 # ============================================================
 
 intents = discord.Intents.default()
@@ -814,7 +1022,11 @@ async def notify_owner_everywhere(message: str):
     except Exception:
         logger.exception("Impossible d'envoyer le DM Discord au propriétaire")
 
-    # 2. Notification WhatsApp si configuré
+    # 2. Notification Telegram si configuré
+    if telegram_enabled() and TELEGRAM_OWNER_ID:
+        await send_telegram_text(message)
+
+    # 3. Notification WhatsApp si configuré
     if whatsapp_enabled():
         await send_whatsapp_text(message)
 
@@ -824,9 +1036,11 @@ class ChristinaBot(commands.Bot):
         super().__init__(command_prefix="!", intents=intents)
         self.sync_done = False
         self.last_briefing_date = None
+        self.telegram_task = None
 
     async def setup_hook(self):
         await start_http_server()
+        self.telegram_task = asyncio.create_task(telegram_polling_loop())
         jarvis_proactive_loop.start()
 
 
@@ -865,16 +1079,16 @@ async def jarvis_proactive_loop():
         monitors = get_monitors(OWNER_ID)
 
         lines = [
-            f"☀️ **Bonjour Monsieur — Briefing J.A.R.V.I.S. du {today_fr}**",
+            f"☀️ Bonjour Monsieur — Briefing J.A.R.V.I.S. du {today_fr}",
             f"🕒 Heure locale : {now.strftime('%H:%M')} (Lomé)",
-            f"📋 Tâches actives : **{len(pending_tasks)}**",
+            f"📋 Tâches actives : {len(pending_tasks)}",
         ]
         for t in pending_tasks[:5]:
             due = f" (échéance : {t['due_date']})" if t["due_date"] else ""
             lines.append(f"  • #{t['id']} — {t['title']}{due}")
 
         if monitors:
-            lines.append(f"🌐 Sites surveillés : **{len(monitors)}**")
+            lines.append(f"🌐 Sites surveillés : {len(monitors)}")
             for m in monitors:
                 res = await check_single_url(m["url"])
                 state = f"🟢 {res.get('status_code')} ({res.get('latency_ms')}ms)" if res["online"] else "🔴 HORS LIGNE"
@@ -891,7 +1105,7 @@ async def jarvis_proactive_loop():
                 db.execute("UPDATE tasks SET reminded=1 WHERE id=?", (t["id"],))
                 db.commit()
                 await notify_owner_everywhere(
-                    f"⏰ **Rappel d'échéance, Monsieur :**\nLa tâche **#{t['id']} — {t['title']}** est prévue pour aujourd'hui ({due_val})."
+                    f"⏰ Rappel d'échéance, Monsieur :\nLa tâche #{t['id']} — {t['title']} est prévue pour aujourd'hui ({due_val})."
                 )
 
     # 3. Surveillance proactive des URLs enregistrées
@@ -900,12 +1114,12 @@ async def jarvis_proactive_loop():
         new_state = "UP" if res["online"] else "DOWN"
         if m["last_status"] != "DOWN" and new_state == "DOWN":
             await notify_owner_everywhere(
-                f"🚨 **ALERTE SYSTÈME — Service hors ligne**\n"
-                f"Projet : **{m['name']}**\nURL : {m['url']}\nErreur : {res.get('error', res.get('status_code'))}"
+                f"🚨 ALERTE SYSTÈME — Service hors ligne\n"
+                f"Projet : {m['name']}\nURL : {m['url']}\nErreur : {res.get('error', res.get('status_code'))}"
             )
         elif m["last_status"] == "DOWN" and new_state == "UP":
             await notify_owner_everywhere(
-                f"✅ **Service rétabli, Monsieur :** **{m['name']}** ({m['url']}) répond à nouveau."
+                f"✅ Service rétabli, Monsieur : {m['name']} ({m['url']}) répond à nouveau."
             )
         update_monitor_status(m["id"], new_state)
 
@@ -916,7 +1130,7 @@ async def sync_commands():
         bot.tree.copy_global_to(guild=guild)
         synced = await bot.tree.sync(guild=guild)
         print("\n===================================")
-        print("COMMANDES CHRISTINA 3.0 SYNCHRONISEES")
+        print("COMMANDES CHRISTINA 3.1 SYNCHRONISEES")
         print("===================================")
         for command in synced:
             print(f"✅ /{command.name}")
@@ -928,23 +1142,24 @@ async def sync_commands():
 @bot.event
 async def on_ready():
     print("\n===================================")
-    print("CHRISTINA 3.0 - JARVIS EDITION")
+    print("CHRISTINA 3.1 - JARVIS EDITION")
     print("===================================")
     print("Bot :", bot.user)
     print("Serveur :", SERVER_ID)
     print("Propriétaire :", OWNER_ID)
-    print("WhatsApp :", "🟢 Activé" if whatsapp_enabled() else "🟡 En attente des clés .env")
+    print("Telegram :", "🟢 Activé" if telegram_enabled() else "🟡 En attente de TELEGRAM_BOT_TOKEN")
+    print("WhatsApp :", "🟢 Activé" if whatsapp_enabled() else "⚪ Optionnel")
 
     if not bot.sync_done:
         await sync_commands()
         bot.sync_done = True
 
-    print("\n🟢 CHRISTINA 3.0 OPERATIONNELLE")
+    print("\n🟢 CHRISTINA 3.1 OPERATIONNELLE")
     print("===================================\n")
 
 
 # ============================================================
-# 13. COMMANDES SLASH DISCORD
+# 14. COMMANDES SLASH DISCORD
 # ============================================================
 
 @bot.tree.command(name="ping", description="Tester Christina")
@@ -952,7 +1167,8 @@ async def ping(interaction: discord.Interaction):
     if not await owner_check(interaction):
         return
     await interaction.response.send_message(
-        f"🟢 Christina 3.0 opérationnelle.\nLatence Discord : {round(bot.latency * 1000)} ms\n"
+        f"🟢 Christina 3.1 opérationnelle.\nLatence Discord : {round(bot.latency * 1000)} ms\n"
+        f"Telegram : {'🟢 Connecté' if telegram_enabled() else '⚪ Non configuré'}\n"
         f"WhatsApp : {'🟢 Connecté' if whatsapp_enabled() else '⚪ Non configuré'}"
     )
 
@@ -1006,6 +1222,20 @@ async def review(
     except Exception as error:
         logger.exception("Erreur review fichier")
         await interaction.followup.send(f"❌ Erreur lors de l'analyse : `{type(error).__name__}`")
+
+
+@bot.tree.command(name="telegram_send", description="Envoyer un message Telegram via Christina")
+@app_commands.describe(message="Message à envoyer sur ton Telegram")
+async def telegram_send(interaction: discord.Interaction, message: str):
+    if not await owner_check(interaction):
+        return
+
+    await interaction.response.defer(ephemeral=True)
+    res = await send_telegram_text(message)
+    if res.get("success"):
+        await interaction.followup.send(f"✈️ Message envoyé sur Telegram (`{res['chat_id']}`).", ephemeral=True)
+    else:
+        await interaction.followup.send(f"❌ Échec envoi Telegram : `{res}`", ephemeral=True)
 
 
 @bot.tree.command(name="whatsapp_send", description="Envoyer un message WhatsApp via Christina")
@@ -1217,11 +1447,11 @@ async def system(interaction: discord.Interaction):
         return
 
     info = tool_get_system_info()
-    embed = discord.Embed(title="🖥️ CHRISTINA 3.0 SYSTEM REPORT", color=discord.Color.blue())
+    embed = discord.Embed(title="🖥️ CHRISTINA 3.1 SYSTEM REPORT", color=discord.Color.blue())
     embed.add_field(name="Ordinateur", value=info["computer"], inline=False)
     embed.add_field(name="Système", value=info["system"], inline=True)
     embed.add_field(name="Python", value=info["python"], inline=True)
-    embed.add_field(name="WhatsApp", value="🟢 Connecté" if info["whatsapp_connected"] else "⚪ Non configuré", inline=True)
+    embed.add_field(name="Telegram", value="🟢 Connecté" if info["telegram_connected"] else "⚪ Non configuré", inline=True)
 
     if "cpu_usage" in info:
         embed.add_field(name="CPU", value=f"{info['cpu_usage']}%", inline=True)
@@ -1241,22 +1471,22 @@ async def status(interaction: discord.Interaction):
         return
 
     embed = discord.Embed(
-        title="CHRISTINA AI 3.0 — JARVIS EDITION",
+        title="CHRISTINA AI 3.1 — JARVIS EDITION",
         description="Tous les sous-systèmes sont opérationnels, Monsieur.",
         color=discord.Color.green(),
     )
     embed.add_field(name="Discord", value="🟢 Connecté", inline=True)
-    embed.add_field(name="WhatsApp", value="🟢 Actif" if whatsapp_enabled() else "🟡 Clés requises", inline=True)
+    embed.add_field(name="Telegram", value="🟢 Actif" if telegram_enabled() else "🟡 Token requis", inline=True)
+    embed.add_field(name="WhatsApp", value="🟢 Actif" if whatsapp_enabled() else "⚪ Optionnel", inline=True)
     embed.add_field(name="IA", value=f"🟢 {MODEL}", inline=True)
     embed.add_field(name="Mémoire", value="🟢 SQLite Unifiée", inline=True)
     embed.add_field(name="Proactivité", value=f"🟢 Briefing {BRIEFING_HOUR:02d}h{BRIEFING_MINUTE:02d}", inline=True)
-    embed.add_field(name="Surveillance", value=f"🟢 {len(get_monitors(OWNER_ID))} site(s)", inline=True)
 
     await interaction.response.send_message(embed=embed)
 
 
 # ============================================================
-# 14. ERREURS & LANCEMENT
+# 15. ERREURS & LANCEMENT
 # ============================================================
 
 @bot.tree.error
@@ -1270,7 +1500,7 @@ async def on_app_command_error(interaction: discord.Interaction, error):
 
 
 async def main():
-    print("Initialisation de CHRISTINA 3.0 JARVIS EDITION...")
+    print("Initialisation de CHRISTINA 3.1 JARVIS EDITION...")
     async with bot:
         await bot.start(DISCORD_TOKEN)
 
@@ -1279,4 +1509,5 @@ if __name__ == "__main__":
     try:
         asyncio.run(main())
     except KeyboardInterrupt:
-        logger.info("Arrêt de CHRISTINA 3.0 demandé.")
+        logger.info("Arrêt de CHRISTINA 3.1 demandé.")
+        
