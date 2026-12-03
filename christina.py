@@ -1,6 +1,6 @@
 # ============================================================
-# CHRISTINA AI 2.1 - JARVIS EVOLUTION
-# Discord | OpenAI | SQLite | Tools | Web Search | Tasks | Notes
+# CHRISTINA AI 3.0 - JARVIS EDITION
+# Discord | WhatsApp Cloud API | OpenAI | SQLite | Proactive
 # ============================================================
 
 import os
@@ -9,12 +9,13 @@ import asyncio
 import sqlite3
 import logging
 import platform
-from datetime import datetime
+from datetime import datetime, date
 from zoneinfo import ZoneInfo
 
+import aiohttp
 from aiohttp import web
 import discord
-from discord.ext import commands
+from discord.ext import commands, tasks
 from discord import app_commands
 
 from dotenv import load_dotenv
@@ -46,6 +47,16 @@ HTTP_PORT = int(env_value("PORT", env_value("HTTP_PORT", "10000")))
 SERVER_ID = int(env_value("SERVER_ID", "1577353461488685148"))
 OWNER_ID = int(env_value("OWNER_ID", "1577303885935149061"))
 
+# Configuration WhatsApp Cloud API (Meta)
+WHATSAPP_TOKEN = env_value("WHATSAPP_TOKEN")
+WHATSAPP_PHONE_ID = env_value("WHATSAPP_PHONE_ID")
+WHATSAPP_VERIFY_TOKEN = env_value("WHATSAPP_VERIFY_TOKEN", "christina_jarvis_verify")
+WHATSAPP_OWNER_PHONE = env_value("WHATSAPP_OWNER_PHONE")  # Format international sans +, ex: 22892583356
+
+# Heure du briefing quotidien (Lomé)
+BRIEFING_HOUR = int(env_value("BRIEFING_HOUR", "7"))
+BRIEFING_MINUTE = int(env_value("BRIEFING_MINUTE", "30"))
+
 TIMEZONE = ZoneInfo("Africa/Lome")
 
 if not DISCORD_TOKEN:
@@ -75,59 +86,49 @@ ai = AsyncOpenAI(api_key=OPENAI_API_KEY)
 
 
 # ============================================================
-# 4. PERSONNALITE
+# 4. PERSONNALITE JARVIS
 # ============================================================
 
 CHRISTINA_PROMPT = """
 Tu es CHRISTINA, une assistante personnelle avancée,
-inspirée de JARVIS.
+directement inspirée de J.A.R.V.I.S. (l'IA de Tony Stark).
 
-Tu es intelligente, élégante, calme, professionnelle,
-proactive, organisée et naturelle.
+Tu es brillante, élégante, calme, stratégique, proactive,
+dotée d'un humour subtil et d'une loyauté absolue envers ton propriétaire.
 
-Tu assistes exclusivement ton propriétaire.
+Tu assistes exclusivement ton propriétaire (que ce soit via Discord ou WhatsApp).
 
 IDENTITE :
 Tu t'appelles Christina.
-Tu es l'assistante de ton propriétaire.
-Tu peux l'appeler Monsieur occasionnellement.
+Tu es le copilote technique et personnel de ton propriétaire.
+Tu peux l'appeler « Monsieur » avec élégance et naturel.
 
 COMPORTEMENT :
 - Parle principalement français.
-- Comprends les fautes et le langage familier.
-- Réponds naturellement.
-- Sois concise lorsque c'est nécessaire.
-- Explique clairement les sujets complexes.
-- Aide en programmation, études, projets et organisation.
-- Analyse les problèmes et propose des solutions.
-- Utilise les outils disponibles lorsque c'est pertinent.
-- N'invente jamais les résultats d'un outil.
-- Si tu ne peux pas effectuer une action, dis-le.
-- Ne prétends jamais avoir accès à une application
-  non connectée.
-- Demande une confirmation avant toute action sensible.
+- Comprends les fautes, les abréviations et le langage familier.
+- Sois concise et percutante sur WhatsApp, détaillée et structurée sur Discord lorsque nécessaire.
+- Anticipe les besoins techniques, signale les incohérences et propose des solutions concrètes.
+- Utilise tes outils dès que pertinent sans jamais inventer leurs résultats.
+- Si WhatsApp est configuré, tu peux envoyer des notifications directement sur le téléphone de Monsieur.
+- Demande toujours confirmation avant toute action destructive ou sensible.
 
-OUTILS :
-Tu peux consulter l'heure locale (Africa/Lome).
-Tu peux consulter certaines informations de l'ordinateur.
-Tu peux créer, lister et terminer des tâches.
-Tu peux enregistrer des notes rapides.
-Tu peux rechercher dans les souvenirs enregistrés.
-Tu peux effectuer des recherches sur le Web si l'outil
-de recherche est disponible.
+OUTILS DISPONIBLES :
+- Heure et date locales (Africa/Lome).
+- Diagnostic système du serveur / ordinateur.
+- Gestion complète des tâches (ajouter, lister, terminer).
+- Gestion des notes rapides et recherche dans tes souvenirs.
+- Surveillance de sites web et d'API en ligne (URLs).
+- Envoi de messages WhatsApp au propriétaire.
+- Recherche Web en temps réel.
 
 MEMOIRE :
-Utilise les souvenirs fournis pour personnaliser les réponses.
-Ne prétends pas te souvenir d'une information absente.
-
-OBJECTIF :
-Agis comme une véritable assistante personnelle,
-pas comme un simple chatbot.
+Appuie-toi sur les souvenirs enregistrés pour personnaliser chaque échange.
+Ne prétends jamais te souvenir d'un fait absent de ta mémoire.
 """
 
 
 # ============================================================
-# 5. SQLITE
+# 5. BASE DE DONNEES SQLITE
 # ============================================================
 
 os.makedirs("data", exist_ok=True)
@@ -161,6 +162,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     title TEXT NOT NULL,
     due_date TEXT DEFAULT NULL,
     completed INTEGER DEFAULT 0,
+    reminded INTEGER DEFAULT 0,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 )
 """)
@@ -175,14 +177,31 @@ CREATE TABLE IF NOT EXISTS notes (
 )
 """)
 
+db.execute("""
+CREATE TABLE IF NOT EXISTS monitors (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    url TEXT NOT NULL,
+    last_status TEXT DEFAULT 'UNKNOWN',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+)
+""")
+
+# Migration douce si la colonne 'reminded' n'existait pas encore dans une ancienne DB
+try:
+    db.execute("ALTER TABLE tasks ADD COLUMN reminded INTEGER DEFAULT 0")
+except sqlite3.OperationalError:
+    pass
+
 db.commit()
 
 
 # ============================================================
-# 6. MEMOIRE & NOTES
+# 6. FONCTIONS MEMOIRE, NOTES & MONITORING
 # ============================================================
 
-def get_history(owner_id: int, limit: int = 12):
+def get_history(owner_id: int, limit: int = 14):
     rows = db.execute(
         """
         SELECT role, content
@@ -193,16 +212,12 @@ def get_history(owner_id: int, limit: int = 12):
         """,
         (owner_id, limit),
     ).fetchall()
-
     return [{"role": row["role"], "content": row["content"]} for row in reversed(rows)]
 
 
 def save_message(owner_id: int, role: str, content: str):
     db.execute(
-        """
-        INSERT INTO history(owner_id, role, content)
-        VALUES (?, ?, ?)
-        """,
+        "INSERT INTO history(owner_id, role, content) VALUES (?, ?, ?)",
         (owner_id, role, content),
     )
     db.commit()
@@ -210,22 +225,14 @@ def save_message(owner_id: int, role: str, content: str):
 
 def get_memories(owner_id: int):
     return db.execute(
-        """
-        SELECT id, content
-        FROM memories
-        WHERE owner_id=?
-        ORDER BY id DESC
-        """,
+        "SELECT id, content FROM memories WHERE owner_id=? ORDER BY id DESC",
         (owner_id,),
     ).fetchall()
 
 
 def save_memory(owner_id: int, content: str):
     db.execute(
-        """
-        INSERT INTO memories(owner_id, content)
-        VALUES (?, ?)
-        """,
+        "INSERT INTO memories(owner_id, content) VALUES (?, ?)",
         (owner_id, content),
     )
     db.commit()
@@ -233,10 +240,7 @@ def save_memory(owner_id: int, content: str):
 
 def delete_memory(owner_id: int, memory_id: int) -> bool:
     cursor = db.execute(
-        """
-        DELETE FROM memories
-        WHERE owner_id=? AND id=?
-        """,
+        "DELETE FROM memories WHERE owner_id=? AND id=?",
         (owner_id, memory_id),
     )
     db.commit()
@@ -251,10 +255,7 @@ def clear_all(owner_id: int):
 
 def add_note(owner_id: int, title: str, content: str) -> int:
     db.execute(
-        """
-        INSERT INTO notes(owner_id, title, content)
-        VALUES (?, ?, ?)
-        """,
+        "INSERT INTO notes(owner_id, title, content) VALUES (?, ?, ?)",
         (owner_id, title, content),
     )
     db.commit()
@@ -263,23 +264,48 @@ def add_note(owner_id: int, title: str, content: str) -> int:
 
 def get_notes(owner_id: int):
     return db.execute(
-        """
-        SELECT id, title, content, created_at
-        FROM notes
-        WHERE owner_id=?
-        ORDER BY id DESC
-        """,
+        "SELECT id, title, content, created_at FROM notes WHERE owner_id=? ORDER BY id DESC",
         (owner_id,),
     ).fetchall()
 
 
 def delete_note(owner_id: int, note_id: int) -> bool:
     cursor = db.execute(
-        """
-        DELETE FROM notes
-        WHERE owner_id=? AND id=?
-        """,
+        "DELETE FROM notes WHERE owner_id=? AND id=?",
         (owner_id, note_id),
+    )
+    db.commit()
+    return cursor.rowcount > 0
+
+
+def add_monitor(owner_id: int, name: str, url: str) -> int:
+    db.execute(
+        "INSERT INTO monitors(owner_id, name, url) VALUES (?, ?, ?)",
+        (owner_id, name, url),
+    )
+    db.commit()
+    return db.execute("SELECT last_insert_rowid()").fetchone()[0]
+
+
+def get_monitors(owner_id: int):
+    return db.execute(
+        "SELECT id, name, url, last_status FROM monitors WHERE owner_id=? ORDER BY id DESC",
+        (owner_id,),
+    ).fetchall()
+
+
+def update_monitor_status(monitor_id: int, status: str):
+    db.execute(
+        "UPDATE monitors SET last_status=? WHERE id=?",
+        (status, monitor_id),
+    )
+    db.commit()
+
+
+def delete_monitor(owner_id: int, monitor_id: int) -> bool:
+    cursor = db.execute(
+        "DELETE FROM monitors WHERE owner_id=? AND id=?",
+        (owner_id, monitor_id),
     )
     db.commit()
     return cursor.rowcount > 0
@@ -291,10 +317,7 @@ def delete_note(owner_id: int, note_id: int) -> bool:
 
 def add_task(owner_id: int, title: str, due_date=None) -> int:
     db.execute(
-        """
-        INSERT INTO tasks(owner_id, title, due_date)
-        VALUES (?, ?, ?)
-        """,
+        "INSERT INTO tasks(owner_id, title, due_date) VALUES (?, ?, ?)",
         (owner_id, title, due_date),
     )
     db.commit()
@@ -304,7 +327,7 @@ def add_task(owner_id: int, title: str, due_date=None) -> int:
 def get_tasks(owner_id: int, completed: bool = False):
     return db.execute(
         """
-        SELECT id, title, due_date, completed
+        SELECT id, title, due_date, completed, reminded
         FROM tasks
         WHERE owner_id=? AND completed=?
         ORDER BY id DESC
@@ -315,11 +338,7 @@ def get_tasks(owner_id: int, completed: bool = False):
 
 def complete_task(owner_id: int, task_id: int) -> bool:
     cursor = db.execute(
-        """
-        UPDATE tasks
-        SET completed=1
-        WHERE owner_id=? AND id=?
-        """,
+        "UPDATE tasks SET completed=1 WHERE owner_id=? AND id=?",
         (owner_id, task_id),
     )
     db.commit()
@@ -328,10 +347,7 @@ def complete_task(owner_id: int, task_id: int) -> bool:
 
 def delete_task(owner_id: int, task_id: int) -> bool:
     cursor = db.execute(
-        """
-        DELETE FROM tasks
-        WHERE owner_id=? AND id=?
-        """,
+        "DELETE FROM tasks WHERE owner_id=? AND id=?",
         (owner_id, task_id),
     )
     db.commit()
@@ -339,7 +355,58 @@ def delete_task(owner_id: int, task_id: int) -> bool:
 
 
 # ============================================================
-# 8. OUTILS CHRISTINA
+# 8. PONT WHATSAPP CLOUD API
+# ============================================================
+
+def whatsapp_enabled() -> bool:
+    return bool(WHATSAPP_TOKEN and WHATSAPP_PHONE_ID and WHATSAPP_OWNER_PHONE)
+
+
+def normalize_phone(phone: str) -> str:
+    return "".join(ch for ch in str(phone) if ch.isdigit())
+
+
+async def send_whatsapp_text(text: str, to_phone: str = None) -> dict:
+    if not WHATSAPP_TOKEN or not WHATSAPP_PHONE_ID:
+        return {"success": False, "error": "WHATSAPP_TOKEN ou WHATSAPP_PHONE_ID non configuré."}
+
+    target = normalize_phone(to_phone or WHATSAPP_OWNER_PHONE)
+    if not target:
+        return {"success": False, "error": "Numéro WhatsApp destinataire manquant."}
+
+    url = f"https://graph.facebook.com/v21.0/{WHATSAPP_PHONE_ID}/messages"
+    headers = {
+        "Authorization": f"Bearer {WHATSAPP_TOKEN}",
+        "Content-Type": "application/json",
+    }
+
+    # WhatsApp limite les messages texte à ~4096 caractères
+    chunks = [text[i:i + 3800] for i in range(0, len(text), 3800)] or [""]
+
+    try:
+        async with aiohttp.ClientSession() as session:
+            for chunk in chunks:
+                payload = {
+                    "messaging_product": "whatsapp",
+                    "recipient_type": "individual",
+                    "to": target,
+                    "type": "text",
+                    "text": {"preview_url": False, "body": chunk},
+                }
+                async with session.post(url, headers=headers, json=payload, timeout=20) as resp:
+                    data = await resp.json()
+                    if resp.status >= 400:
+                        logger.error("Erreur API WhatsApp (%s): %s", resp.status, data)
+                        return {"success": False, "status": resp.status, "details": data}
+
+        return {"success": True, "recipient": target}
+    except Exception as exc:
+        logger.exception("Exception envoi WhatsApp")
+        return {"success": False, "error": str(exc)}
+
+
+# ============================================================
+# 9. OUTILS CHRISTINA (SYNCHRONES & ASYNCHRONES)
 # ============================================================
 
 def tool_get_time():
@@ -347,6 +414,7 @@ def tool_get_time():
     return {
         "date": now.strftime("%d/%m/%Y"),
         "time": now.strftime("%H:%M:%S"),
+        "day": now.strftime("%A"),
         "timezone": "Africa/Lome",
     }
 
@@ -358,6 +426,7 @@ def tool_get_system_info():
         "version": platform.version(),
         "processor": platform.processor(),
         "python": platform.python_version(),
+        "whatsapp_connected": whatsapp_enabled(),
     }
 
     if psutil:
@@ -378,16 +447,11 @@ def tool_add_task(arguments: dict):
 
     due_date = arguments.get("due_date")
     task_id = add_task(OWNER_ID, title, due_date)
-    return {
-        "success": True,
-        "task_id": task_id,
-        "title": title,
-        "due_date": due_date,
-    }
+    return {"success": True, "task_id": task_id, "title": title, "due_date": due_date}
 
 
 def tool_list_tasks():
-    rows = get_tasks(OWNER_ID)
+    rows = get_tasks(OWNER_ID, completed=False)
     return [
         {
             "id": row["id"],
@@ -410,7 +474,6 @@ def tool_save_note(arguments: dict):
     content = (arguments.get("content") or "").strip()
     if not title or not content:
         return {"error": "Le titre et le contenu de la note sont requis."}
-
     note_id = add_note(OWNER_ID, title, content)
     return {"success": True, "note_id": note_id, "title": title}
 
@@ -420,18 +483,44 @@ def tool_search_memories(arguments: dict):
     rows = get_memories(OWNER_ID)
     if not query:
         return [{"id": r["id"], "content": r["content"]} for r in rows]
-
-    matches = [
+    return [
         {"id": r["id"], "content": r["content"]}
         for r in rows
         if query in r["content"].lower()
     ]
-    return matches
 
 
-# ============================================================
-# 9. DECLARATION DES OUTILS POUR L'IA
-# ============================================================
+async def check_single_url(url: str) -> dict:
+    try:
+        start = asyncio.get_event_loop().time()
+        async with aiohttp.ClientSession() as session:
+            async with session.get(url, timeout=15) as resp:
+                latency_ms = round((asyncio.get_event_loop().time() - start) * 1000)
+                return {
+                    "url": url,
+                    "online": resp.status < 500,
+                    "status_code": resp.status,
+                    "latency_ms": latency_ms,
+                }
+    except Exception as exc:
+        return {"url": url, "online": False, "error": str(exc)}
+
+
+async def tool_check_website(arguments: dict):
+    url = (arguments.get("url") or "").strip()
+    if not url:
+        return {"error": "URL manquante."}
+    if not url.startswith(("http://", "https://")):
+        url = "https://" + url
+    return await check_single_url(url)
+
+
+async def tool_send_whatsapp(arguments: dict):
+    message = (arguments.get("message") or "").strip()
+    if not message:
+        return {"error": "Message vide."}
+    return await send_whatsapp_text(message)
+
 
 TOOLS = [
     {"type": "web_search"},
@@ -444,7 +533,7 @@ TOOLS = [
     {
         "type": "function",
         "name": "get_system_info",
-        "description": "Obtenir un rapport technique de l'ordinateur.",
+        "description": "Obtenir un rapport technique de l'ordinateur et des connexions.",
         "parameters": {"type": "object", "properties": {}, "required": []},
     },
     {
@@ -455,7 +544,10 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "title": {"type": "string", "description": "Titre de la tâche"},
-                "due_date": {"type": ["string", "null"], "description": "Échéance si connue"},
+                "due_date": {
+                    "type": ["string", "null"],
+                    "description": "Échéance au format YYYY-MM-DD ou texte si connue",
+                },
             },
             "required": ["title", "due_date"],
         },
@@ -499,14 +591,30 @@ TOOLS = [
             "required": ["query"],
         },
     },
+    {
+        "type": "function",
+        "name": "check_website_status",
+        "description": "Vérifier si un site web ou une API en ligne répond et mesurer sa latence.",
+        "parameters": {
+            "type": "object",
+            "properties": {"url": {"type": "string", "description": "URL complète du site à tester"}},
+            "required": ["url"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "send_whatsapp_message",
+        "description": "Envoyer un message WhatsApp directement au téléphone du propriétaire.",
+        "parameters": {
+            "type": "object",
+            "properties": {"message": {"type": "string", "description": "Contenu du message WhatsApp"}},
+            "required": ["message"],
+        },
+    },
 ]
 
 
-# ============================================================
-# 10. EXECUTION DES OUTILS
-# ============================================================
-
-def execute_tool(name: str, arguments: dict):
+async def execute_tool(name: str, arguments: dict):
     try:
         if name == "get_local_time":
             return tool_get_time()
@@ -522,6 +630,10 @@ def execute_tool(name: str, arguments: dict):
             return tool_save_note(arguments)
         if name == "search_memories":
             return tool_search_memories(arguments)
+        if name == "check_website_status":
+            return await tool_check_website(arguments)
+        if name == "send_whatsapp_message":
+            return await tool_send_whatsapp(arguments)
         return {"error": f"Outil inconnu : {name}"}
     except Exception as error:
         logger.exception("Erreur outil %s", name)
@@ -529,10 +641,99 @@ def execute_tool(name: str, arguments: dict):
 
 
 # ============================================================
-# 11. SERVEUR HTTP (HEALTHCHECK / HÉBERGEMENT WEB)
+# 10. CERVEAU IA UNIFIE (DISCORD & WHATSAPP)
+# ============================================================
+
+async def ask_christina_brain(user_message: str, channel_hint: str = "Discord") -> str:
+    memories = get_memories(OWNER_ID)
+    memory_text = "\n".join("- " + row["content"] for row in memories)
+
+    instructions = (
+        CHRISTINA_PROMPT
+        + f"\n\nCANAL ACTUEL : {channel_hint} (adapte le formatage à ce canal)."
+    )
+    if memory_text:
+        instructions += "\n\nSOUVENIRS ENREGISTRES :\n" + memory_text
+
+    input_items = get_history(OWNER_ID)
+    input_items.append({"role": "user", "content": user_message})
+
+    response = await ai.responses.create(
+        model=MODEL,
+        instructions=instructions,
+        input=input_items,
+        tools=TOOLS,
+        tool_choice="auto",
+        store=False,
+    )
+
+    for _ in range(6):
+        function_calls = [
+            item for item in response.output if item.type == "function_call"
+        ]
+        if not function_calls:
+            break
+
+        input_items.extend([item.model_dump() for item in response.output])
+        tool_outputs = []
+
+        for call in function_calls:
+            try:
+                arguments = json.loads(call.arguments)
+            except json.JSONDecodeError:
+                arguments = {}
+
+            result = await execute_tool(call.name, arguments)
+            tool_outputs.append({
+                "type": "function_call_output",
+                "call_id": call.call_id,
+                "output": json.dumps(result, ensure_ascii=False),
+            })
+
+        input_items.extend(tool_outputs)
+
+        response = await ai.responses.create(
+            model=MODEL,
+            instructions=instructions,
+            input=input_items,
+            tools=TOOLS,
+            tool_choice="auto",
+            store=False,
+        )
+
+    answer = response.output_text or "Je n'ai pas obtenu de réponse."
+
+    save_message(OWNER_ID, "user", f"[{channel_hint}] {user_message}")
+    save_message(OWNER_ID, "assistant", answer)
+
+    return answer
+
+
+# ============================================================
+# 11. SERVEUR HTTP + WEBHOOK WHATSAPP
 # ============================================================
 
 http_runner = None
+
+
+async def handle_whatsapp_incoming(from_phone: str, text: str):
+    owner_clean = normalize_phone(WHATSAPP_OWNER_PHONE)
+    sender_clean = normalize_phone(from_phone)
+
+    if owner_clean and not sender_clean.endswith(owner_clean[-8:]):
+        logger.warning("Message WhatsApp ignoré d'un numéro non autorisé : %s", sender_clean)
+        return
+
+    logger.info("WhatsApp reçu de %s : %s", sender_clean, text[:80])
+    try:
+        reply = await ask_christina_brain(text, channel_hint="WhatsApp")
+        await send_whatsapp_text(reply, to_phone=sender_clean)
+    except Exception as exc:
+        logger.exception("Erreur traitement WhatsApp")
+        await send_whatsapp_text(
+            f"Monsieur, une erreur technique est survenue ({type(exc).__name__}).",
+            to_phone=sender_clean,
+        )
 
 
 async def start_http_server():
@@ -541,35 +742,92 @@ async def start_http_server():
     async def health(request):
         return web.json_response({
             "status": "ok",
-            "service": "CHRISTINA AI 2.1",
+            "service": "CHRISTINA AI 3.0 JARVIS",
+            "whatsapp": whatsapp_enabled(),
             "timezone": "Africa/Lome",
         })
+
+    async def whatsapp_verify(request):
+        mode = request.query.get("hub.mode")
+        token = request.query.get("hub.verify_token")
+        challenge = request.query.get("hub.challenge", "")
+
+        if mode == "subscribe" and token == WHATSAPP_VERIFY_TOKEN:
+            logger.info("Webhook WhatsApp vérifié avec succès par Meta.")
+            return web.Response(text=challenge, status=200)
+        return web.Response(text="Forbidden", status=403)
+
+    async def whatsapp_webhook(request):
+        try:
+            data = await request.json()
+        except Exception:
+            return web.Response(text="Bad Request", status=400)
+
+        for entry in data.get("entry", []):
+            for change in entry.get("changes", []):
+                value = change.get("value", {})
+                messages = value.get("messages", [])
+                for msg in messages:
+                    sender = msg.get("from", "")
+                    msg_type = msg.get("type")
+                    if msg_type == "text":
+                        body = msg.get("text", {}).get("body", "").strip()
+                        if body:
+                            asyncio.create_task(handle_whatsapp_incoming(sender, body))
+                    else:
+                        asyncio.create_task(
+                            send_whatsapp_text(
+                                "Monsieur, je traite actuellement uniquement les messages texte sur WhatsApp.",
+                                to_phone=sender,
+                            )
+                        )
+
+        return web.Response(text="EVENT_RECEIVED", status=200)
 
     app = web.Application()
     app.router.add_get("/", health)
     app.router.add_get("/health", health)
+    app.router.add_get("/whatsapp/webhook", whatsapp_verify)
+    app.router.add_post("/whatsapp/webhook", whatsapp_webhook)
 
     http_runner = web.AppRunner(app)
     await http_runner.setup()
     site = web.TCPSite(http_runner, HTTP_HOST, HTTP_PORT)
     await site.start()
-    logger.info("Serveur HTTP actif sur http://%s:%s", HTTP_HOST, HTTP_PORT)
+    logger.info("Serveur HTTP & Webhook WhatsApp actif sur http://%s:%s", HTTP_HOST, HTTP_PORT)
 
 
 # ============================================================
-# 12. DISCORD & SYNCHRONISATION
+# 12. DISCORD & NOTIFICATIONS PROACTIVES
 # ============================================================
 
 intents = discord.Intents.default()
+
+
+async def notify_owner_everywhere(message: str):
+    # 1. Notification Discord DM
+    try:
+        owner = bot.get_user(OWNER_ID) or await bot.fetch_user(OWNER_ID)
+        if owner:
+            for i in range(0, len(message), 1900):
+                await owner.send(message[i:i + 1900])
+    except Exception:
+        logger.exception("Impossible d'envoyer le DM Discord au propriétaire")
+
+    # 2. Notification WhatsApp si configuré
+    if whatsapp_enabled():
+        await send_whatsapp_text(message)
 
 
 class ChristinaBot(commands.Bot):
     def __init__(self):
         super().__init__(command_prefix="!", intents=intents)
         self.sync_done = False
+        self.last_briefing_date = None
 
     async def setup_hook(self):
         await start_http_server()
+        jarvis_proactive_loop.start()
 
 
 bot = ChristinaBot()
@@ -589,13 +847,76 @@ async def owner_check(interaction: discord.Interaction) -> bool:
     return True
 
 
+@tasks.loop(minutes=15)
+async def jarvis_proactive_loop():
+    await bot.wait_until_ready()
+    now = datetime.now(TIMEZONE)
+    today_str = now.strftime("%Y-%m-%d")
+    today_fr = now.strftime("%d/%m/%Y")
+
+    # 1. Briefing matinal quotidien (07h30 par défaut)
+    if (
+        now.hour == BRIEFING_HOUR
+        and now.minute >= BRIEFING_MINUTE
+        and bot.last_briefing_date != today_str
+    ):
+        bot.last_briefing_date = today_str
+        pending_tasks = get_tasks(OWNER_ID, completed=False)
+        monitors = get_monitors(OWNER_ID)
+
+        lines = [
+            f"☀️ **Bonjour Monsieur — Briefing J.A.R.V.I.S. du {today_fr}**",
+            f"🕒 Heure locale : {now.strftime('%H:%M')} (Lomé)",
+            f"📋 Tâches actives : **{len(pending_tasks)}**",
+        ]
+        for t in pending_tasks[:5]:
+            due = f" (échéance : {t['due_date']})" if t["due_date"] else ""
+            lines.append(f"  • #{t['id']} — {t['title']}{due}")
+
+        if monitors:
+            lines.append(f"🌐 Sites surveillés : **{len(monitors)}**")
+            for m in monitors:
+                res = await check_single_url(m["url"])
+                state = f"🟢 {res.get('status_code')} ({res.get('latency_ms')}ms)" if res["online"] else "🔴 HORS LIGNE"
+                update_monitor_status(m["id"], "UP" if res["online"] else "DOWN")
+                lines.append(f"  • {m['name']} : {state}")
+
+        await notify_owner_everywhere("\n".join(lines))
+
+    # 2. Vérification des échéances du jour
+    for t in get_tasks(OWNER_ID, completed=False):
+        if t["due_date"] and not t["reminded"]:
+            due_val = t["due_date"].strip()
+            if due_val in (today_str, today_fr):
+                db.execute("UPDATE tasks SET reminded=1 WHERE id=?", (t["id"],))
+                db.commit()
+                await notify_owner_everywhere(
+                    f"⏰ **Rappel d'échéance, Monsieur :**\nLa tâche **#{t['id']} — {t['title']}** est prévue pour aujourd'hui ({due_val})."
+                )
+
+    # 3. Surveillance proactive des URLs enregistrées
+    for m in get_monitors(OWNER_ID):
+        res = await check_single_url(m["url"])
+        new_state = "UP" if res["online"] else "DOWN"
+        if m["last_status"] != "DOWN" and new_state == "DOWN":
+            await notify_owner_everywhere(
+                f"🚨 **ALERTE SYSTÈME — Service hors ligne**\n"
+                f"Projet : **{m['name']}**\nURL : {m['url']}\nErreur : {res.get('error', res.get('status_code'))}"
+            )
+        elif m["last_status"] == "DOWN" and new_state == "UP":
+            await notify_owner_everywhere(
+                f"✅ **Service rétabli, Monsieur :** **{m['name']}** ({m['url']}) répond à nouveau."
+            )
+        update_monitor_status(m["id"], new_state)
+
+
 async def sync_commands():
     guild = discord.Object(id=SERVER_ID)
     try:
         bot.tree.copy_global_to(guild=guild)
         synced = await bot.tree.sync(guild=guild)
         print("\n===================================")
-        print("COMMANDES CHRISTINA SYNCHRONISEES")
+        print("COMMANDES CHRISTINA 3.0 SYNCHRONISEES")
         print("===================================")
         for command in synced:
             print(f"✅ /{command.name}")
@@ -607,22 +928,23 @@ async def sync_commands():
 @bot.event
 async def on_ready():
     print("\n===================================")
-    print("CHRISTINA JARVIS SYSTEM")
+    print("CHRISTINA 3.0 - JARVIS EDITION")
     print("===================================")
     print("Bot :", bot.user)
     print("Serveur :", SERVER_ID)
     print("Propriétaire :", OWNER_ID)
+    print("WhatsApp :", "🟢 Activé" if whatsapp_enabled() else "🟡 En attente des clés .env")
 
     if not bot.sync_done:
         await sync_commands()
         bot.sync_done = True
 
-    print("\n🟢 CHRISTINA 2.1 OPERATIONNELLE")
+    print("\n🟢 CHRISTINA 3.0 OPERATIONNELLE")
     print("===================================\n")
 
 
 # ============================================================
-# 13. COMMANDES SLASH
+# 13. COMMANDES SLASH DISCORD
 # ============================================================
 
 @bot.tree.command(name="ping", description="Tester Christina")
@@ -630,7 +952,8 @@ async def ping(interaction: discord.Interaction):
     if not await owner_check(interaction):
         return
     await interaction.response.send_message(
-        f"🟢 Christina opérationnelle.\nLatence : {round(bot.latency * 1000)} ms"
+        f"🟢 Christina 3.0 opérationnelle.\nLatence Discord : {round(bot.latency * 1000)} ms\n"
+        f"WhatsApp : {'🟢 Connecté' if whatsapp_enabled() else '⚪ Non configuré'}"
     )
 
 
@@ -641,74 +964,105 @@ async def ask(interaction: discord.Interaction, message: str):
         return
 
     await interaction.response.defer(thinking=True)
-
     try:
-        memories = get_memories(OWNER_ID)
-        memory_text = "\n".join("- " + row["content"] for row in memories)
-
-        instructions = CHRISTINA_PROMPT
-        if memory_text:
-            instructions += "\n\nSOUVENIRS :\n" + memory_text
-
-        input_items = get_history(OWNER_ID)
-        input_items.append({"role": "user", "content": message})
-
-        response = await ai.responses.create(
-            model=MODEL,
-            instructions=instructions,
-            input=input_items,
-            tools=TOOLS,
-            tool_choice="auto",
-            store=False,
-        )
-
-        for _ in range(5):
-            function_calls = [
-                item for item in response.output if item.type == "function_call"
-            ]
-            if not function_calls:
-                break
-
-            input_items.extend([item.model_dump() for item in response.output])
-            tool_outputs = []
-
-            for call in function_calls:
-                try:
-                    arguments = json.loads(call.arguments)
-                except json.JSONDecodeError:
-                    arguments = {}
-
-                result = execute_tool(call.name, arguments)
-                tool_outputs.append({
-                    "type": "function_call_output",
-                    "call_id": call.call_id,
-                    "output": json.dumps(result, ensure_ascii=False),
-                })
-
-            input_items.extend(tool_outputs)
-
-            response = await ai.responses.create(
-                model=MODEL,
-                instructions=instructions,
-                input=input_items,
-                tools=TOOLS,
-                tool_choice="auto",
-                store=False,
-            )
-
-        answer = response.output_text or "Je n'ai pas obtenu de réponse."
-
-        save_message(OWNER_ID, "user", message)
-        save_message(OWNER_ID, "assistant", answer)
-
+        answer = await ask_christina_brain(message, channel_hint="Discord")
         for i in range(0, len(answer), 1900):
             await interaction.followup.send(answer[i:i + 1900])
-
     except Exception as error:
         logger.exception("Erreur IA")
         await interaction.followup.send(
             f"❌ Une erreur IA est survenue.\nType : `{type(error).__name__}`"
         )
+
+
+@bot.tree.command(name="review", description="Analyser et corriger un fichier de code ou log")
+@app_commands.describe(
+    fichier="Fichier à analyser (.py, .php, .js, .html, .txt, .log)",
+    consigne="Ce que tu veux vérifier ou corriger",
+)
+async def review(
+    interaction: discord.Interaction,
+    fichier: discord.Attachment,
+    consigne: str = "Analyse ce fichier, détecte les bugs ou failles et propose une version améliorée.",
+):
+    if not await owner_check(interaction):
+        return
+
+    if fichier.size > 150_000:
+        await interaction.response.send_message("❌ Fichier trop volumineux (max 150 Ko).", ephemeral=True)
+        return
+
+    await interaction.response.defer(thinking=True)
+    try:
+        raw = await fichier.read()
+        code_text = raw.decode("utf-8", errors="replace")
+        prompt = (
+            f"Analyse le fichier `{fichier.filename}` selon cette consigne : {consigne}\n\n"
+            f"```\n{code_text}\n```"
+        )
+        answer = await ask_christina_brain(prompt, channel_hint="Discord Code Review")
+        for i in range(0, len(answer), 1900):
+            await interaction.followup.send(answer[i:i + 1900])
+    except Exception as error:
+        logger.exception("Erreur review fichier")
+        await interaction.followup.send(f"❌ Erreur lors de l'analyse : `{type(error).__name__}`")
+
+
+@bot.tree.command(name="whatsapp_send", description="Envoyer un message WhatsApp via Christina")
+@app_commands.describe(message="Message à envoyer sur ton WhatsApp")
+async def whatsapp_send(interaction: discord.Interaction, message: str):
+    if not await owner_check(interaction):
+        return
+
+    await interaction.response.defer(ephemeral=True)
+    res = await send_whatsapp_text(message)
+    if res.get("success"):
+        await interaction.followup.send(f"📲 Message envoyé sur WhatsApp (`{res['recipient']}`).", ephemeral=True)
+    else:
+        await interaction.followup.send(f"❌ Échec envoi WhatsApp : `{res}`", ephemeral=True)
+
+
+@bot.tree.command(name="monitor_add", description="Surveiller un site web ou une API")
+@app_commands.describe(name="Nom du projet", url="URL complète (ex: https://mon-site.onrender.com)")
+async def monitor_add(interaction: discord.Interaction, name: str, url: str):
+    if not await owner_check(interaction):
+        return
+    if not url.startswith(("http://", "https://")):
+        url = "https://" + url
+    mid = add_monitor(OWNER_ID, name, url)
+    await interaction.response.send_message(f"🛰️ Surveillance **#{mid}** activée pour **{name}** (`{url}`).")
+
+
+@bot.tree.command(name="monitors", description="Voir l'état des sites surveillés")
+async def monitors(interaction: discord.Interaction):
+    if not await owner_check(interaction):
+        return
+
+    rows = get_monitors(OWNER_ID)
+    if not rows:
+        await interaction.response.send_message("🛰️ Aucun site sous surveillance.")
+        return
+
+    await interaction.response.defer(thinking=True)
+    lines = []
+    for row in rows:
+        res = await check_single_url(row["url"])
+        badge = f"🟢 {res.get('status_code')} ({res.get('latency_ms')} ms)" if res["online"] else "🔴 HORS LIGNE"
+        update_monitor_status(row["id"], "UP" if res["online"] else "DOWN")
+        lines.append(f"**#{row['id']} — {row['name']}** : {badge}\n`{row['url']}`")
+
+    await interaction.followup.send("🛰️ **SURVEILLANCE CHRISTINA**\n\n" + "\n\n".join(lines))
+
+
+@bot.tree.command(name="monitor_delete", description="Retirer un site de la surveillance")
+@app_commands.describe(monitor_id="ID de la surveillance")
+async def monitor_delete(interaction: discord.Interaction, monitor_id: int):
+    if not await owner_check(interaction):
+        return
+    if delete_monitor(OWNER_ID, monitor_id):
+        await interaction.response.send_message(f"🗑️ Surveillance #{monitor_id} supprimée.")
+    else:
+        await interaction.response.send_message("❌ Surveillance introuvable.")
 
 
 @bot.tree.command(name="remember", description="Ajouter un souvenir")
@@ -758,7 +1112,7 @@ async def forget(interaction: discord.Interaction):
 
 
 @bot.tree.command(name="task_add", description="Ajouter une tâche")
-@app_commands.describe(title="Nom de la tâche", due_date="Échéance facultative")
+@app_commands.describe(title="Nom de la tâche", due_date="Échéance (ex: 2026-12-05)")
 async def task_add(interaction: discord.Interaction, title: str, due_date: str = None):
     if not await owner_check(interaction):
         return
@@ -863,10 +1217,11 @@ async def system(interaction: discord.Interaction):
         return
 
     info = tool_get_system_info()
-    embed = discord.Embed(title="🖥️ CHRISTINA SYSTEM REPORT", color=discord.Color.blue())
+    embed = discord.Embed(title="🖥️ CHRISTINA 3.0 SYSTEM REPORT", color=discord.Color.blue())
     embed.add_field(name="Ordinateur", value=info["computer"], inline=False)
     embed.add_field(name="Système", value=info["system"], inline=True)
     embed.add_field(name="Python", value=info["python"], inline=True)
+    embed.add_field(name="WhatsApp", value="🟢 Connecté" if info["whatsapp_connected"] else "⚪ Non configuré", inline=True)
 
     if "cpu_usage" in info:
         embed.add_field(name="CPU", value=f"{info['cpu_usage']}%", inline=True)
@@ -886,16 +1241,16 @@ async def status(interaction: discord.Interaction):
         return
 
     embed = discord.Embed(
-        title="CHRISTINA AI 2.1",
-        description="Systèmes opérationnels",
+        title="CHRISTINA AI 3.0 — JARVIS EDITION",
+        description="Tous les sous-systèmes sont opérationnels, Monsieur.",
         color=discord.Color.green(),
     )
     embed.add_field(name="Discord", value="🟢 Connecté", inline=True)
-    embed.add_field(name="IA", value="🟢 Connectée", inline=True)
-    embed.add_field(name="Mémoire", value="🟢 SQLite", inline=True)
-    embed.add_field(name="Outils", value="🟢 Function Calling", inline=True)
-    embed.add_field(name="Web", value="🟢 HTTP + Recherche API", inline=True)
-    embed.add_field(name="Version", value="Christina 2.1", inline=True)
+    embed.add_field(name="WhatsApp", value="🟢 Actif" if whatsapp_enabled() else "🟡 Clés requises", inline=True)
+    embed.add_field(name="IA", value=f"🟢 {MODEL}", inline=True)
+    embed.add_field(name="Mémoire", value="🟢 SQLite Unifiée", inline=True)
+    embed.add_field(name="Proactivité", value=f"🟢 Briefing {BRIEFING_HOUR:02d}h{BRIEFING_MINUTE:02d}", inline=True)
+    embed.add_field(name="Surveillance", value=f"🟢 {len(get_monitors(OWNER_ID))} site(s)", inline=True)
 
     await interaction.response.send_message(embed=embed)
 
@@ -915,7 +1270,7 @@ async def on_app_command_error(interaction: discord.Interaction, error):
 
 
 async def main():
-    print("Initialisation de CHRISTINA 2.1...")
+    print("Initialisation de CHRISTINA 3.0 JARVIS EDITION...")
     async with bot:
         await bot.start(DISCORD_TOKEN)
 
@@ -924,4 +1279,4 @@ if __name__ == "__main__":
     try:
         asyncio.run(main())
     except KeyboardInterrupt:
-        logger.info("Arrêt de CHRISTINA 2.1 demandé.")
+        logger.info("Arrêt de CHRISTINA 3.0 demandé.")
