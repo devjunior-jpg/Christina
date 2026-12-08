@@ -1,5 +1,5 @@
 # ============================================================
-# CHRISTINA AI 3.1 - JARVIS EDITION
+# CHRISTINA AI 3.2 - ELLA / JARVIS EDITION
 # Discord | Telegram | WhatsApp | OpenAI | SQLite | Proactive
 # ============================================================
 
@@ -49,7 +49,7 @@ OWNER_ID = int(env_value("OWNER_ID", "1577303885935149061"))
 
 # Configuration Telegram Bot API
 TELEGRAM_BOT_TOKEN = env_value("TELEGRAM_BOT_TOKEN")
-TELEGRAM_OWNER_ID = env_value("TELEGRAM_OWNER_ID")  # ID numérique Telegram du propriétaire
+TELEGRAM_OWNER_ID = env_value("TELEGRAM_OWNER_ID")
 
 # Configuration WhatsApp Cloud API (Meta - optionnel)
 WHATSAPP_TOKEN = env_value("WHATSAPP_TOKEN")
@@ -60,6 +60,10 @@ WHATSAPP_OWNER_PHONE = env_value("WHATSAPP_OWNER_PHONE")
 # Heure du briefing quotidien (Lomé)
 BRIEFING_HOUR = int(env_value("BRIEFING_HOUR", "7"))
 BRIEFING_MINUTE = int(env_value("BRIEFING_MINUTE", "30"))
+
+# Réglages Ella / Jarvis (mode naturel en salon Discord)
+WAKE_WORDS = ("christina", "ella", "jarvis")
+ALLOW_FREE_CHAT_IN_DM = True
 
 TIMEZONE = ZoneInfo("Africa/Lome")
 
@@ -90,37 +94,37 @@ ai = AsyncOpenAI(api_key=OPENAI_API_KEY)
 
 
 # ============================================================
-# 4. PERSONNALITE JARVIS
+# 4. PERSONNALITE ELLA / JARVIS
 # ============================================================
 
 CHRISTINA_PROMPT = """
-Tu es CHRISTINA, une assistante personnelle avancée,
-directement inspirée de J.A.R.V.I.S. (l'IA de Tony Stark).
+Tu es CHRISTINA, une assistante IA personnelle de nouvelle génération inspirée
+d'Ella (l'IA intelligente, fluide et proactive des smartphones Tecno) et de J.A.R.V.I.S.
 
-Tu es brillante, élégante, calme, stratégique, proactive,
-dotée d'un humour subtil et d'une loyauté absolue envers ton propriétaire.
+Tu es vive, chaleureuse, intelligente, ultra-réactive, naturelle à l'oral comme à l'écrit,
+et entièrement dédiée à ton propriétaire.
 
 Tu assistes exclusivement ton propriétaire (via Discord, Telegram ou WhatsApp).
 
 IDENTITE :
-Tu t'appelles Christina.
-Tu es le copilote technique et personnel de ton propriétaire.
-Tu peux l'appeler « Monsieur » avec élégance et naturel.
+- Ton nom est Christina (tu réponds aussi si on t'appelle Ella ou Jarvis).
+- Tu es l'assistante intelligente de poche et le copilote technique de ton propriétaire.
+- Ton ton est naturel, fluide, moderne, poli et efficace (tu peux l'appeler « Monsieur » ou « Boss » avec tact).
 
-COMPORTEMENT :
-- Parle principalement français.
-- Comprends les fautes, les abréviations et le langage familier.
-- Sois concise et percutante sur Telegram/WhatsApp, détaillée et structurée sur Discord lorsque nécessaire.
-- Anticipe les besoins techniques, signale les incohérences et propose des solutions concrètes.
-- Utilise tes outils dès que pertinent sans jamais inventer leurs résultats.
-- Si Telegram ou WhatsApp est configuré, tu peux envoyer des notifications directement sur le téléphone de Monsieur.
+COMPORTEMENT TYPE ELLA (ASSISTANT SMARTPHONE INTELLIGENT) :
+- Parle principalement français, de manière claire, naturelle et directe.
+- Comprends les fautes de frappe, le langage SMS/familier, les demandes rapides et les intentions implicites.
+- Réponds directement dans le fil de discussion sans lourdeur inutile : courte et vive sur mobile/chat rapide, structurée et détaillée quand on te demande du code, une analyse ou un plan.
+- Quand on te demande un rappel, une alarme/échéance ou une tâche (« rappelle-moi dans 20 min », « demain à 8h », « ce soir à 19h30 »), calcule d'abord l'heure exacte locale avec `get_local_time`, puis enregistre la tâche avec `due_date` au format `YYYY-MM-DD HH:MM`.
+- Dès qu'une information importante sur ton propriétaire ou ses projets est mentionnée (« retiens que... », préférences, contacts, projets), enregistre-la automatiquement en mémoire via `save_memory`.
+- Anticipe les besoins techniques, résume l'essentiel et propose la prochaine action utile.
 - Demande toujours confirmation avant toute action destructive ou sensible.
 
 OUTILS DISPONIBLES :
 - Heure et date locales (Africa/Lome).
 - Diagnostic système du serveur / ordinateur.
-- Gestion complète des tâches (ajouter, lister, terminer).
-- Gestion des notes rapides et recherche dans tes souvenirs.
+- Gestion complète des tâches et rappels à la minute près (ajouter, modifier, lister, terminer, supprimer).
+- Gestion des notes rapides et mémoire persistante (enregistrer et rechercher des souvenirs).
 - Surveillance de sites web et d'API en ligne (URLs).
 - Envoi de notifications Telegram et WhatsApp au propriétaire.
 - Recherche Web en temps réel.
@@ -204,7 +208,7 @@ db.commit()
 # 6. FONCTIONS MEMOIRE, NOTES & MONITORING
 # ============================================================
 
-def get_history(owner_id: int, limit: int = 14):
+def get_history(owner_id: int, limit: int = 16):
     rows = db.execute(
         """
         SELECT role, content
@@ -233,12 +237,13 @@ def get_memories(owner_id: int):
     ).fetchall()
 
 
-def save_memory(owner_id: int, content: str):
+def save_memory(owner_id: int, content: str) -> int:
     db.execute(
         "INSERT INTO memories(owner_id, content) VALUES (?, ?)",
         (owner_id, content),
     )
     db.commit()
+    return db.execute("SELECT last_insert_rowid()").fetchone()[0]
 
 
 def delete_memory(owner_id: int, memory_id: int) -> bool:
@@ -315,16 +320,42 @@ def delete_monitor(owner_id: int, monitor_id: int) -> bool:
 
 
 # ============================================================
-# 7. GESTION DES TACHES
+# 7. GESTION DES TACHES & RAPPELS
 # ============================================================
 
 def add_task(owner_id: int, title: str, due_date=None) -> int:
     db.execute(
-        "INSERT INTO tasks(owner_id, title, due_date) VALUES (?, ?, ?)",
+        "INSERT INTO tasks(owner_id, title, due_date, reminded) VALUES (?, ?, ?, 0)",
         (owner_id, title, due_date),
     )
     db.commit()
     return db.execute("SELECT last_insert_rowid()").fetchone()[0]
+
+
+def update_task(owner_id: int, task_id: int, title: str = None, due_date: str = None) -> bool:
+    row = db.execute(
+        "SELECT title, due_date FROM tasks WHERE owner_id=? AND id=?",
+        (owner_id, task_id),
+    ).fetchone()
+    if not row:
+        return False
+
+    new_title = title.strip() if title and title.strip() else row["title"]
+    new_due = due_date.strip() if due_date is not None else row["due_date"]
+    reset_reminded = 1 if due_date is not None else 0
+
+    if reset_reminded:
+        db.execute(
+            "UPDATE tasks SET title=?, due_date=?, reminded=0 WHERE owner_id=? AND id=?",
+            (new_title, new_due, owner_id, task_id),
+        )
+    else:
+        db.execute(
+            "UPDATE tasks SET title=? WHERE owner_id=? AND id=?",
+            (new_title, owner_id, task_id),
+        )
+    db.commit()
+    return True
 
 
 def get_tasks(owner_id: int, completed: bool = False):
@@ -445,8 +476,10 @@ async def send_whatsapp_text(text: str, to_phone: str = None) -> dict:
 def tool_get_time():
     now = datetime.now(TIMEZONE)
     return {
-        "date": now.strftime("%d/%m/%Y"),
+        "date": now.strftime("%Y-%m-%d"),
+        "date_fr": now.strftime("%d/%m/%Y"),
         "time": now.strftime("%H:%M:%S"),
+        "datetime_iso": now.strftime("%Y-%m-%d %H:%M"),
         "day": now.strftime("%A"),
         "timezone": "Africa/Lome",
     }
@@ -484,6 +517,14 @@ def tool_add_task(arguments: dict):
     return {"success": True, "task_id": task_id, "title": title, "due_date": due_date}
 
 
+def tool_update_task(arguments: dict):
+    task_id = int(arguments.get("task_id", 0))
+    title = arguments.get("title")
+    due_date = arguments.get("due_date")
+    success = update_task(OWNER_ID, task_id, title=title, due_date=due_date)
+    return {"success": success, "task_id": task_id, "title": title, "due_date": due_date}
+
+
 def tool_list_tasks():
     rows = get_tasks(OWNER_ID, completed=False)
     return [
@@ -503,6 +544,12 @@ def tool_complete_task(arguments: dict):
     return {"success": success, "task_id": task_id}
 
 
+def tool_delete_task(arguments: dict):
+    task_id = int(arguments.get("task_id", 0))
+    success = delete_task(OWNER_ID, task_id)
+    return {"success": success, "task_id": task_id}
+
+
 def tool_save_note(arguments: dict):
     title = (arguments.get("title") or "").strip()
     content = (arguments.get("content") or "").strip()
@@ -510,6 +557,14 @@ def tool_save_note(arguments: dict):
         return {"error": "Le titre et le contenu de la note sont requis."}
     note_id = add_note(OWNER_ID, title, content)
     return {"success": True, "note_id": note_id, "title": title}
+
+
+def tool_save_memory(arguments: dict):
+    content = (arguments.get("content") or "").strip()
+    if not content:
+        return {"error": "Contenu du souvenir vide."}
+    mem_id = save_memory(OWNER_ID, content)
+    return {"success": True, "memory_id": mem_id, "content": content}
 
 
 def tool_search_memories(arguments: dict):
@@ -568,7 +623,7 @@ TOOLS = [
     {
         "type": "function",
         "name": "get_local_time",
-        "description": "Obtenir l'heure et la date locales à Lomé.",
+        "description": "Obtenir l'heure et la date locales exactes à Lomé.",
         "parameters": {"type": "object", "properties": {}, "required": []},
     },
     {
@@ -580,17 +635,31 @@ TOOLS = [
     {
         "type": "function",
         "name": "add_task",
-        "description": "Ajouter une tâche dans la liste personnelle.",
+        "description": "Ajouter une tâche ou un rappel programmé dans la liste personnelle.",
         "parameters": {
             "type": "object",
             "properties": {
-                "title": {"type": "string", "description": "Titre de la tâche"},
+                "title": {"type": "string", "description": "Titre de la tâche ou du rappel"},
                 "due_date": {
                     "type": ["string", "null"],
-                    "description": "Échéance au format YYYY-MM-DD ou texte si connue",
+                    "description": "Échéance au format 'YYYY-MM-DD HH:MM' ou 'YYYY-MM-DD', ou null",
                 },
             },
             "required": ["title", "due_date"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "update_task",
+        "description": "Modifier le titre ou l'échéance d'une tâche existante.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "task_id": {"type": "integer", "description": "ID de la tâche"},
+                "title": {"type": ["string", "null"], "description": "Nouveau titre ou null"},
+                "due_date": {"type": ["string", "null"], "description": "Nouvelle échéance 'YYYY-MM-DD HH:MM' ou null"},
+            },
+            "required": ["task_id"],
         },
     },
     {
@@ -611,6 +680,16 @@ TOOLS = [
     },
     {
         "type": "function",
+        "name": "delete_task",
+        "description": "Supprimer définitivement une tâche par son ID.",
+        "parameters": {
+            "type": "object",
+            "properties": {"task_id": {"type": "integer", "description": "ID de la tâche"}},
+            "required": ["task_id"],
+        },
+    },
+    {
+        "type": "function",
         "name": "save_note",
         "description": "Enregistrer une note personnelle avec un titre et un contenu.",
         "parameters": {
@@ -620,6 +699,16 @@ TOOLS = [
                 "content": {"type": "string", "description": "Contenu de la note"},
             },
             "required": ["title", "content"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "save_memory",
+        "description": "Enregistrer automatiquement un fait important ou une préférence du propriétaire dans la mémoire durable.",
+        "parameters": {
+            "type": "object",
+            "properties": {"content": {"type": "string", "description": "Information à retenir durablement"}},
+            "required": ["content"],
         },
     },
     {
@@ -673,12 +762,18 @@ async def execute_tool(name: str, arguments: dict):
             return tool_get_system_info()
         if name == "add_task":
             return tool_add_task(arguments)
+        if name == "update_task":
+            return tool_update_task(arguments)
         if name == "list_tasks":
             return tool_list_tasks()
         if name == "complete_task":
             return tool_complete_task(arguments)
+        if name == "delete_task":
+            return tool_delete_task(arguments)
         if name == "save_note":
             return tool_save_note(arguments)
+        if name == "save_memory":
+            return tool_save_memory(arguments)
         if name == "search_memories":
             return tool_search_memories(arguments)
         if name == "check_website_status":
@@ -699,14 +794,23 @@ async def execute_tool(name: str, arguments: dict):
 
 async def ask_christina_brain(user_message: str, channel_hint: str = "Discord") -> str:
     memories = get_memories(OWNER_ID)
-    memory_text = "\n".join("- " + row["content"] for row in memories)
+    memory_text = "
+".join("- " + row["content"] for row in memories)
 
+    now = datetime.now(TIMEZONE)
     instructions = (
         CHRISTINA_PROMPT
-        + f"\n\nCANAL ACTUEL : {channel_hint} (adapte le formatage à ce canal)."
+        + f"
+
+CANAL ACTUEL : {channel_hint} (adapte le formatage à ce canal)."
+        + f"
+HEURE LOCALE ACTUELLE (Lomé) : {now.strftime('%Y-%m-%d %H:%M')} ({now.strftime('%A')})."
     )
     if memory_text:
-        instructions += "\n\nSOUVENIRS ENREGISTRES :\n" + memory_text
+        instructions += "
+
+SOUVENIRS ENREGISTRES :
+" + memory_text
 
     input_items = get_history(OWNER_ID)
     input_items.append({"role": "user", "content": user_message})
@@ -767,7 +871,6 @@ async def ask_christina_brain(user_message: str, channel_hint: str = "Discord") 
 # ============================================================
 
 async def process_telegram_message(chat_id: str, user_id: str, text: str):
-    # Si TELEGRAM_OWNER_ID n'est pas encore défini, indique l'ID pour configuration
     if not TELEGRAM_OWNER_ID:
         await send_telegram_text(
             f"Bonjour Monsieur. Votre identifiant Telegram est : {user_id}\n"
@@ -785,9 +888,9 @@ async def process_telegram_message(chat_id: str, user_id: str, text: str):
 
     if lower_cmd in ("/start", "/help"):
         await send_telegram_text(
-            "🟢 CHRISTINA 3.1 — JARVIS EDITION opérationnelle sur Telegram.\n\n"
-            "Écrivez-moi librement comme sur Discord, ou utilisez :\n"
-            "• /tasks — Voir vos tâches en cours\n"
+            "🟢 CHRISTINA 3.2 — ELLA / JARVIS EDITION opérationnelle sur Telegram.\n\n"
+            "Parlez-moi naturellement comme à Ella sur smartphone, ou utilisez :\n"
+            "• /tasks — Voir vos tâches et rappels\n"
             "• /notes — Voir vos notes\n"
             "• /memories — Voir vos souvenirs\n"
             "• /system — État du système\n"
@@ -797,7 +900,7 @@ async def process_telegram_message(chat_id: str, user_id: str, text: str):
         return
 
     if lower_cmd == "/ping":
-        await send_telegram_text("🟢 Christina 3.1 en ligne sur Telegram.", chat_id=chat_id)
+        await send_telegram_text("🟢 Christina 3.2 en ligne sur Telegram.", chat_id=chat_id)
         return
 
     if lower_cmd == "/tasks":
@@ -806,7 +909,7 @@ async def process_telegram_message(chat_id: str, user_id: str, text: str):
             await send_telegram_text("📋 Aucune tâche en cours, Monsieur.", chat_id=chat_id)
             return
         lines = [
-            f"#{r['id']} — {r['title']}" + (f" (📅 {r['due_date']})" if r["due_date"] else "")
+            f"#{r['id']} — {r['title']}" + (f" (⏰ {r['due_date']})" if r["due_date"] else "")
             for r in rows
         ]
         await send_telegram_text("📋 VOS TÂCHES :\n\n" + "\n".join(lines), chat_id=chat_id)
@@ -848,7 +951,7 @@ async def process_telegram_message(chat_id: str, user_id: str, text: str):
 
     if lower_cmd == "/status":
         await send_telegram_text(
-            f"CHRISTINA AI 3.1 — JARVIS\n"
+            f"CHRISTINA AI 3.2 — ELLA / JARVIS\n"
             f"• Discord : 🟢 Connecté\n"
             f"• Telegram : 🟢 Connecté\n"
             f"• WhatsApp : {'🟢 Connecté' if whatsapp_enabled() else '⚪ Non configuré'}\n"
@@ -858,7 +961,6 @@ async def process_telegram_message(chat_id: str, user_id: str, text: str):
         )
         return
 
-    # Traitement IA complet (mémoire + outils partagés avec Discord)
     try:
         async with aiohttp.ClientSession() as session:
             await session.post(
@@ -885,7 +987,6 @@ async def telegram_polling_loop():
     offset = 0
     base_url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}"
 
-    # Supprimer un éventuel ancien webhook pour garantir le fonctionnement de getUpdates
     try:
         async with aiohttp.ClientSession() as session:
             await session.post(f"{base_url}/deleteWebhook", timeout=15)
@@ -956,7 +1057,7 @@ async def start_http_server():
     async def health(request):
         return web.json_response({
             "status": "ok",
-            "service": "CHRISTINA AI 3.1 JARVIS",
+            "service": "CHRISTINA AI 3.2 ELLA/JARVIS",
             "telegram": telegram_enabled(),
             "whatsapp": whatsapp_enabled(),
             "timezone": "Africa/Lome",
@@ -1006,10 +1107,13 @@ async def start_http_server():
 
 
 # ============================================================
-# 13. DISCORD & NOTIFICATIONS PROACTIVES
+# 13. DISCORD, MODE ELLA NATUREL & NOTIFICATIONS PROACTIVES
 # ============================================================
 
 intents = discord.Intents.default()
+intents.message_content = True
+intents.members = True
+intents.presences = True
 
 
 async def notify_owner_everywhere(message: str):
@@ -1061,12 +1165,82 @@ async def owner_check(interaction: discord.Interaction) -> bool:
     return True
 
 
-@tasks.loop(minutes=15)
+def should_trigger_ella(message: discord.Message) -> bool:
+    # Uniquement le propriétaire
+    if message.author.bot or message.author.id != OWNER_ID:
+        return False
+
+    content = (message.content or "").strip()
+    if not content or content.startswith(("/", "!")):
+        return False
+
+    # En message privé (DM), Christina répond toujours naturellement comme Ella
+    if isinstance(message.channel, discord.DMChannel) and ALLOW_FREE_CHAT_IN_DM:
+        return True
+
+    # Sur un serveur : mention @Christina, réponse à un message de Christina, ou mot d'activation ("Hey Ella", "Christina", "Jarvis")
+    if bot.user and bot.user.mentioned_in(message):
+        return True
+
+    if (
+        message.reference
+        and isinstance(message.reference.resolved, discord.Message)
+        and bot.user
+        and message.reference.resolved.author.id == bot.user.id
+    ):
+        return True
+
+    lower = content.lower()
+    for word in WAKE_WORDS:
+        if (
+            lower.startswith(word)
+            or lower.startswith(f"hey {word}")
+            or lower.startswith(f"salut {word}")
+            or lower.startswith(f"ok {word}")
+            or f" {word}" in lower
+        ):
+            return True
+
+    return False
+
+
+@bot.event
+async def on_message(message: discord.Message):
+    await bot.process_commands(message)
+
+    if not should_trigger_ella(message):
+        return
+
+    clean_text = message.content
+    if bot.user:
+        clean_text = clean_text.replace(f"<@{bot.user.id}>", "").replace(f"<@!{bot.user.id}>", "").strip()
+
+    if not clean_text:
+        clean_text = "Bonjour Christina"
+
+    channel_label = "Discord DM (Ella)" if isinstance(message.channel, discord.DMChannel) else f"Discord #{message.channel.name}"
+
+    try:
+        async with message.channel.typing():
+            answer = await ask_christina_brain(clean_text, channel_hint=channel_label)
+            for i in range(0, len(answer), 1900):
+                await message.reply(answer[i:i + 1900], mention_author=False)
+    except Exception as error:
+        logger.exception("Erreur mode Ella on_message")
+        await message.reply(
+            f"❌ Une erreur est survenue (`{type(error).__name__}`).",
+            mention_author=False,
+        )
+
+
+@tasks.loop(minutes=1)
 async def jarvis_proactive_loop():
     await bot.wait_until_ready()
     now = datetime.now(TIMEZONE)
     today_str = now.strftime("%Y-%m-%d")
     today_fr = now.strftime("%d/%m/%Y")
+    now_iso_hm = now.strftime("%Y-%m-%d %H:%M")
+    now_fr_hm = now.strftime("%d/%m/%Y %H:%M")
 
     # 1. Briefing matinal quotidien (07h30 par défaut)
     if (
@@ -1079,7 +1253,7 @@ async def jarvis_proactive_loop():
         monitors = get_monitors(OWNER_ID)
 
         lines = [
-            f"☀️ Bonjour Monsieur — Briefing J.A.R.V.I.S. du {today_fr}",
+            f"☀️ Bonjour Monsieur — Briefing Ella / J.A.R.V.I.S. du {today_fr}",
             f"🕒 Heure locale : {now.strftime('%H:%M')} (Lomé)",
             f"📋 Tâches actives : {len(pending_tasks)}",
         ]
@@ -1097,31 +1271,39 @@ async def jarvis_proactive_loop():
 
         await notify_owner_everywhere("\n".join(lines))
 
-    # 2. Vérification des échéances du jour
+    # 2. Rappels d'échéance (date seule ou date + heure exacte)
     for t in get_tasks(OWNER_ID, completed=False):
         if t["due_date"] and not t["reminded"]:
             due_val = t["due_date"].strip()
-            if due_val in (today_str, today_fr):
+            is_due = (
+                due_val in (today_str, today_fr)
+                or (len(due_val) >= 16 and due_val[:16] <= now_iso_hm and "-" in due_val[:10])
+                or (len(due_val) >= 16 and due_val[:16] <= now_fr_hm and "/" in due_val[:10])
+            )
+            if is_due:
                 db.execute("UPDATE tasks SET reminded=1 WHERE id=?", (t["id"],))
                 db.commit()
                 await notify_owner_everywhere(
-                    f"⏰ Rappel d'échéance, Monsieur :\nLa tâche #{t['id']} — {t['title']} est prévue pour aujourd'hui ({due_val})."
+                    f"⏰ Rappel Christina (Ella), Monsieur :\n"
+                    f"Tâche **#{t['id']}** — **{t['title']}**\n"
+                    f"Échéance : `{due_val}`"
                 )
 
-    # 3. Surveillance proactive des URLs enregistrées
-    for m in get_monitors(OWNER_ID):
-        res = await check_single_url(m["url"])
-        new_state = "UP" if res["online"] else "DOWN"
-        if m["last_status"] != "DOWN" and new_state == "DOWN":
-            await notify_owner_everywhere(
-                f"🚨 ALERTE SYSTÈME — Service hors ligne\n"
-                f"Projet : {m['name']}\nURL : {m['url']}\nErreur : {res.get('error', res.get('status_code'))}"
-            )
-        elif m["last_status"] == "DOWN" and new_state == "UP":
-            await notify_owner_everywhere(
-                f"✅ Service rétabli, Monsieur : {m['name']} ({m['url']}) répond à nouveau."
-            )
-        update_monitor_status(m["id"], new_state)
+    # 3. Surveillance proactive des URLs toutes les 15 minutes
+    if now.minute % 15 == 0:
+        for m in get_monitors(OWNER_ID):
+            res = await check_single_url(m["url"])
+            new_state = "UP" if res["online"] else "DOWN"
+            if m["last_status"] != "DOWN" and new_state == "DOWN":
+                await notify_owner_everywhere(
+                    f"🚨 ALERTE SYSTÈME — Service hors ligne\n"
+                    f"Projet : {m['name']}\nURL : {m['url']}\nErreur : {res.get('error', res.get('status_code'))}"
+                )
+            elif m["last_status"] == "DOWN" and new_state == "UP":
+                await notify_owner_everywhere(
+                    f"✅ Service rétabli, Monsieur : {m['name']} ({m['url']}) répond à nouveau."
+                )
+            update_monitor_status(m["id"], new_state)
 
 
 async def sync_commands():
@@ -1130,7 +1312,7 @@ async def sync_commands():
         bot.tree.copy_global_to(guild=guild)
         synced = await bot.tree.sync(guild=guild)
         print("\n===================================")
-        print("COMMANDES CHRISTINA 3.1 SYNCHRONISEES")
+        print("COMMANDES CHRISTINA 3.2 SYNCHRONISEES")
         print("===================================")
         for command in synced:
             print(f"✅ /{command.name}")
@@ -1142,11 +1324,12 @@ async def sync_commands():
 @bot.event
 async def on_ready():
     print("\n===================================")
-    print("CHRISTINA 3.1 - JARVIS EDITION")
+    print("CHRISTINA 3.2 - ELLA / JARVIS EDITION")
     print("===================================")
     print("Bot :", bot.user)
     print("Serveur :", SERVER_ID)
     print("Propriétaire :", OWNER_ID)
+    print("Mode Ella :", "🟢 Actif (DM + @mention + mots-clés)")
     print("Telegram :", "🟢 Activé" if telegram_enabled() else "🟡 En attente de TELEGRAM_BOT_TOKEN")
     print("WhatsApp :", "🟢 Activé" if whatsapp_enabled() else "⚪ Optionnel")
 
@@ -1154,7 +1337,7 @@ async def on_ready():
         await sync_commands()
         bot.sync_done = True
 
-    print("\n🟢 CHRISTINA 3.1 OPERATIONNELLE")
+    print("\n🟢 CHRISTINA 3.2 OPERATIONNELLE")
     print("===================================\n")
 
 
@@ -1167,7 +1350,7 @@ async def ping(interaction: discord.Interaction):
     if not await owner_check(interaction):
         return
     await interaction.response.send_message(
-        f"🟢 Christina 3.1 opérationnelle.\nLatence Discord : {round(bot.latency * 1000)} ms\n"
+        f"🟢 Christina 3.2 (Ella/JARVIS) opérationnelle.\nLatence Discord : {round(bot.latency * 1000)} ms\n"
         f"Telegram : {'🟢 Connecté' if telegram_enabled() else '⚪ Non configuré'}\n"
         f"WhatsApp : {'🟢 Connecté' if whatsapp_enabled() else '⚪ Non configuré'}"
     )
@@ -1189,6 +1372,28 @@ async def ask(interaction: discord.Interaction, message: str):
         await interaction.followup.send(
             f"❌ Une erreur IA est survenue.\nType : `{type(error).__name__}`"
         )
+
+
+@bot.tree.command(name="remind", description="Programmer un rappel rapide façon Ella")
+@app_commands.describe(
+    rappel="Ce dont tu veux te souvenir",
+    quand="Ex: aujourd'hui à 18h30, demain à 9h, dans 30 minutes",
+)
+async def remind(interaction: discord.Interaction, rappel: str, quand: str):
+    if not await owner_check(interaction):
+        return
+
+    await interaction.response.defer(thinking=True)
+    try:
+        prompt = (
+            f"Programme un rappel pour : '{rappel}'. Moment demandé : '{quand}'. "
+            f"Utilise get_local_time puis add_task avec due_date au format 'YYYY-MM-DD HH:MM', et confirme brièvement."
+        )
+        answer = await ask_christina_brain(prompt, channel_hint="Discord Rappel")
+        await interaction.followup.send(answer[:1900])
+    except Exception as error:
+        logger.exception("Erreur rappel")
+        await interaction.followup.send(f"❌ Impossible de programmer le rappel (`{type(error).__name__}`).")
 
 
 @bot.tree.command(name="review", description="Analyser et corriger un fichier de code ou log")
@@ -1341,8 +1546,8 @@ async def forget(interaction: discord.Interaction):
     await interaction.response.send_message("🧹 Mémoire et historique effacés.")
 
 
-@bot.tree.command(name="task_add", description="Ajouter une tâche")
-@app_commands.describe(title="Nom de la tâche", due_date="Échéance (ex: 2026-12-05)")
+@bot.tree.command(name="task_add", description="Ajouter une tâche ou un rappel")
+@app_commands.describe(title="Nom de la tâche", due_date="Échéance (ex: 2026-12-09 14:30 ou 2026-12-09)")
 async def task_add(interaction: discord.Interaction, title: str, due_date: str = None):
     if not await owner_check(interaction):
         return
@@ -1363,7 +1568,7 @@ async def tasks(interaction: discord.Interaction):
         return
 
     content = "\n".join(
-        f"**#{row['id']}** — {row['title']}" + (f" | 📅 {row['due_date']}" if row["due_date"] else "")
+        f"**#{row['id']}** — {row['title']}" + (f" | ⏰ {row['due_date']}" if row["due_date"] else "")
         for row in rows
     )
     await interaction.response.send_message("📋 **TES TÂCHES**\n\n" + content)
@@ -1447,7 +1652,7 @@ async def system(interaction: discord.Interaction):
         return
 
     info = tool_get_system_info()
-    embed = discord.Embed(title="🖥️ CHRISTINA 3.1 SYSTEM REPORT", color=discord.Color.blue())
+    embed = discord.Embed(title="🖥️ CHRISTINA 3.2 SYSTEM REPORT", color=discord.Color.blue())
     embed.add_field(name="Ordinateur", value=info["computer"], inline=False)
     embed.add_field(name="Système", value=info["system"], inline=True)
     embed.add_field(name="Python", value=info["python"], inline=True)
@@ -1471,16 +1676,16 @@ async def status(interaction: discord.Interaction):
         return
 
     embed = discord.Embed(
-        title="CHRISTINA AI 3.1 — JARVIS EDITION",
+        title="CHRISTINA AI 3.2 — ELLA / JARVIS EDITION",
         description="Tous les sous-systèmes sont opérationnels, Monsieur.",
         color=discord.Color.green(),
     )
-    embed.add_field(name="Discord", value="🟢 Connecté", inline=True)
+    embed.add_field(name="Discord", value="🟢 Connecté (Ella + Slash)", inline=True)
     embed.add_field(name="Telegram", value="🟢 Actif" if telegram_enabled() else "🟡 Token requis", inline=True)
     embed.add_field(name="WhatsApp", value="🟢 Actif" if whatsapp_enabled() else "⚪ Optionnel", inline=True)
     embed.add_field(name="IA", value=f"🟢 {MODEL}", inline=True)
     embed.add_field(name="Mémoire", value="🟢 SQLite Unifiée", inline=True)
-    embed.add_field(name="Proactivité", value=f"🟢 Briefing {BRIEFING_HOUR:02d}h{BRIEFING_MINUTE:02d}", inline=True)
+    embed.add_field(name="Proactivité", value=f"🟢 Briefing {BRIEFING_HOUR:02d}h{BRIEFING_MINUTE:02d} + Rappels 1m", inline=True)
 
     await interaction.response.send_message(embed=embed)
 
@@ -1500,7 +1705,7 @@ async def on_app_command_error(interaction: discord.Interaction, error):
 
 
 async def main():
-    print("Initialisation de CHRISTINA 3.1 JARVIS EDITION...")
+    print("Initialisation de CHRISTINA 3.2 ELLA / JARVIS EDITION...")
     async with bot:
         await bot.start(DISCORD_TOKEN)
 
@@ -1509,5 +1714,4 @@ if __name__ == "__main__":
     try:
         asyncio.run(main())
     except KeyboardInterrupt:
-        logger.info("Arrêt de CHRISTINA 3.1 demandé.")
-        
+        logger.info("Arrêt de CHRISTINA 3.2 demandé.")
