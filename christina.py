@@ -794,23 +794,16 @@ async def execute_tool(name: str, arguments: dict):
 
 async def ask_christina_brain(user_message: str, channel_hint: str = "Discord") -> str:
     memories = get_memories(OWNER_ID)
-    memory_text = "
-".join("- " + row["content"] for row in memories)
+    memory_text = "\n".join("- " + row["content"] for row in memories)
 
     now = datetime.now(TIMEZONE)
     instructions = (
         CHRISTINA_PROMPT
-        + f"
-
-CANAL ACTUEL : {channel_hint} (adapte le formatage à ce canal)."
-        + f"
-HEURE LOCALE ACTUELLE (Lomé) : {now.strftime('%Y-%m-%d %H:%M')} ({now.strftime('%A')})."
+        + f"\n\nCANAL ACTUEL : {channel_hint} (adapte le formatage à ce canal)."
+        + f"\nHEURE LOCALE ACTUELLE (Lomé) : {now.strftime('%Y-%m-%d %H:%M')} ({now.strftime('%A')})."
     )
     if memory_text:
-        instructions += "
-
-SOUVENIRS ENREGISTRES :
-" + memory_text
+        instructions += "\n\nSOUVENIRS ENREGISTRES :\n" + memory_text
 
     input_items = get_history(OWNER_ID)
     input_items.append({"role": "user", "content": user_message})
